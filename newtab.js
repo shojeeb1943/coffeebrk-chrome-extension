@@ -11,7 +11,7 @@
  *  - Infinite scroll for continuous story discovery.
  *  - Real-time settings sync via chrome.storage.onChanged.
  *
- * @version 2.2.0
+ * @version 2.2.1
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */

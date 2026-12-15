@@ -4,7 +4,7 @@ A Manifest V3 Chrome extension that replaces your new tab page with a
 CoffeeBrk dashboard: Google search, quick shortcuts, the latest articles and
 video stories, and curated X posts in the sidebar.
 
-Version 2.2.0 talks to the **Coffeebrk 2.0** app (Laravel) instead of the old
+Version 2.2.1 talks to the **Coffeebrk 2.0** app (Laravel) instead of the old
 WordPress site. Content comes from the public, no-auth 2.0 API. Your account
 data (name, avatar, streak, points, notifications, bookmarks) syncs after
 you log in — see [Login & synced data](#login--synced-data). There is no
@@ -23,19 +23,18 @@ const ENVIRONMENT = 'production';   // 'production' (default) | 'local'
 | `production` (default) | `https://coffeebrk.ai` (live site) |
 | `local` | `http://localhost:8001` (dev server on this machine) |
 
-Version 2.2.0 defaults to the live site, **https://coffeebrk.ai** (the apex
+Version 2.2.1 defaults to the live site, **https://coffeebrk.ai** (the apex
 domain — there is no `app.` subdomain). For local development, change
 `ENVIRONMENT` to `'local'`, then reload the extension at
 `chrome://extensions`. Nothing else to edit — every page (new tab, popup,
 options) and the background service worker read the same config file.
 Tokens are per-server: log out and log in again after switching.
 
-> **Login status (2026-12-16):** the live feed/API on coffeebrk.ai work,
-> but the pairing login backend (`/extension/connect`,
-> `/api/v1/extension/*`) is **not deployed on the live server yet** — those
-> routes currently return 404 there. Until the server deploy lands, clicking
-> Log in shows “Login isn't available on the live site yet — the server
-> update is still pending.” The feed, stories and X sidebar work logged out.
+> **Login status (2026-12-16):** the pairing login backend
+> (`/extension/connect`, `/api/v1/extension/*`) is deployed on the live
+> server. If those endpoints ever return 404, the extension shows a generic
+> “login service is unavailable right now” message and the feed, stories
+> and X sidebar keep working logged out.
 
 ## Install (load unpacked)
 
@@ -52,8 +51,7 @@ Tokens are per-server: log out and log in again after switching.
 5. Open a new tab — articles, stories and the X sidebar should render.
 6. Click **Log in** (greeting area or profile icon), approve in the tab that
    opens on coffeebrk.ai, and the new tab greets you by your real name with
-   your synced streak/points/notifications/bookmarks. (Requires the pairing
-   backend deploy noted above; until then Log in explains that honestly.)
+   your synced streak/points/notifications/bookmarks.
 
 ## API endpoints used
 
@@ -142,10 +140,10 @@ later phase.
 - **Wrong server** — check `ENVIRONMENT` in `coffeebrk-config.js` and reload.
   A token issued by the local server will not work against production (and
   vice versa): after switching, log out and log in again.
-- **“Login isn't available on the live site yet…”** — the pairing backend
-  has not been deployed to coffeebrk.ai yet (the endpoints 404). Nothing to
-  fix in the extension; log in again after the server update. The feed
-  works logged out meanwhile.
+- **“The login service is unavailable right now…”** — the pairing
+  endpoints returned 404 on the configured server. Nothing to fix in the
+  extension; try logging in again in a little while. The feed works
+  logged out meanwhile.
 - **“Couldn't reach Coffeebrk at localhost:8001” when logging in** — you are
   in local mode and the 2.0 server is off. Start it
   (`php artisan serve --port=8001`), or switch `ENVIRONMENT` back to

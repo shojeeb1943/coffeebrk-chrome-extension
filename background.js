@@ -9,7 +9,7 @@
  *  - Cache API responses in memory to reduce network traffic.
  *  - Schedule a periodic alarm (every 15 minutes) to pre-warm the cache.
  *
- * @version 2.2.0
+ * @version 2.2.1
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */

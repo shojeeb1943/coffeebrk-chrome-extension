@@ -316,12 +316,12 @@ test('pairing backend 404 -> honest backend_not_deployed, no fake success', asyn
     }).fetchFn, opened);
     await assert.rejects(auth.startPairing(), (e) =>
         e.code === 'backend_not_deployed' && e.status === 404
-        && /isn't available on the live site yet/.test(e.message)
-        && /server update is still pending/.test(e.message));
+        && /login service is unavailable right now/.test(e.message)
+        && /feed still works/.test(e.message));
     assert.deepEqual(opened, []);
     assert.equal((await auth.getState()).status, 'logged-out');
-    assert.match(A.errorMessage({ code: 'backend_not_deployed', message: "Login isn't available on the live site yet — x" }),
-        /isn't available/);
+    assert.match(A.errorMessage({ code: 'backend_not_deployed', message: 'The login service is unavailable right now — x' }),
+        /unavailable/);
 });
 
 test('/extension/me 404 -> backend_not_deployed, cached session kept', async () => {

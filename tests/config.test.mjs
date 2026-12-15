@@ -168,3 +168,39 @@ test('relative source_logo_url / image fields absolutise against SITE_BASE', () 
     assert.equal(C.normalizeStory({ slug: 's', source_logo_url: '/source-favicon?host=a.b' }).source_logo_url,
         'https://coffeebrk.ai/source-favicon?host=a.b');
 });
+
+test('absolute source_logo_url / external_image_url pass through unchanged', () => {
+    const a = C.normalizeArticle({
+        slug: 'live',
+        source_logo_url: 'https://coffeebrk.ai/source-favicon?host=example.com',
+        external_image_url: 'https://media.coffeebrk.ai/images/hero.jpg'
+    });
+    assert.equal(a.source_logo_url, 'https://coffeebrk.ai/source-favicon?host=example.com');
+    assert.equal(a.image, 'https://media.coffeebrk.ai/images/hero.jpg');
+    assert.equal(C.absoluteSiteUrl('https://coffeebrk.ai/source-favicon?host=a.b'),
+        'https://coffeebrk.ai/source-favicon?host=a.b');
+    const s = C.normalizeStory({
+        slug: 'live-story',
+        source_logo_url: 'https://coffeebrk.ai/source-favicon?host=example.com',
+        external_image_url: 'https://media.coffeebrk.ai/story.jpg'
+    });
+    assert.equal(s.source_logo_url, 'https://coffeebrk.ai/source-favicon?host=example.com');
+    assert.equal(s.image, 'https://media.coffeebrk.ai/story.jpg');
+    const post = C.normalizeSocial({
+        slug: 'live-post',
+        source_logo_url: 'https://coffeebrk.ai/source-favicon?host=x.com',
+        external_image_url: 'https://media.coffeebrk.ai/post.jpg',
+        meta: { x: {} }
+    });
+    assert.equal(post.source_logo_url, 'https://coffeebrk.ai/source-favicon?host=x.com');
+    assert.equal(post.image, 'https://media.coffeebrk.ai/post.jpg');
+});
+
+test('normalizeCategory handles live shape without content_count', () => {
+    assert.deepEqual(
+        C.normalizeCategory({ id: 1, name: 'Blog', slug: 'blog', published_count: 102 }),
+        { slug: 'blog', name: 'Blog' });
+    assert.deepEqual(
+        C.normalizeCategory({ id: 2, name: 'AI', slug: 'ai', published_count: 0 }),
+        { slug: 'ai', name: 'AI' });
+});

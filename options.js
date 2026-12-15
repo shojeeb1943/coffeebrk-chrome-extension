@@ -10,7 +10,7 @@
  *  - Support settings export to JSON and import from JSON.
  *  - Populate the default-category dropdown from the live API.
  *
- * @version 2.2.0
+ * @version 2.2.1
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */

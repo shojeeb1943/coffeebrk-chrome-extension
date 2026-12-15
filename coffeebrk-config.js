@@ -15,7 +15,7 @@
  * Account login + synced profile live in coffeebrk-auth.js
  * ({API_BASE}/extension/*, read-only Bearer token from web pairing).
  *
- * @version 2.2.0
+ * @version 2.2.1
  * @license Proprietary — © CoffeeBrk.ai. All rights reserved.
  */
 
@@ -23,7 +23,7 @@
 
 (function () {
     // ─── Environment switch ──────────────────────────────────────────────
-    // 'production' → live site https://coffeebrk.ai (default, v2.2.0).
+    // 'production' → live site https://coffeebrk.ai (default, v2.2.1).
     // 'local'      → Coffeebrk 2.0 dev server on this machine.
     // For local development change this one value to 'local' and reload
     // the extension at chrome://extensions. Tokens are per-server, so

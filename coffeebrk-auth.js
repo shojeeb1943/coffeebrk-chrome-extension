@@ -27,7 +27,7 @@
  * It therefore uses no import/export syntax and publishes everything on
  * globalThis.CoffeeBrkAuth. No DOM access — service-worker safe.
  *
- * @version 2.2.0
+ * @version 2.2.1
  * @license Proprietary — © CoffeeBrk.ai. All rights reserved.
  */
 
@@ -66,12 +66,11 @@
      * 'network' | 'http' | 'unauthorized' | 'pairing_expired' |
      * 'pairing_rejected' | 'pairing_cancelled' | 'not_logged_in' |
      * 'bad_response' | 'backend_not_deployed' (pairing endpoints 404:
-     * the live server has not been updated with the pairing backend yet)
+     * login service unavailable on the configured server)
      */
     const BACKEND_NOT_DEPLOYED_MESSAGE =
-        "Login isn't available on the live site yet — the server update "
-        + 'is still pending. The feed still works; try logging in again '
-        + 'after the next site update.';
+        'The login service is unavailable right now. The feed still '
+        + 'works; please try logging in again in a little while.';
 
     function AuthError(code, message, status) {
         const err = new Error(message);
