@@ -9,28 +9,26 @@
  *  - Cache API responses in memory to reduce network traffic.
  *  - Schedule a periodic alarm (every 15 minutes) to pre-warm the cache.
  *
- * @version 1.1.0
+ * @version 2.2.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */
 
-'use strict';
+import './coffeebrk-config.js';
+import './coffeebrk-auth.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-/** Base URL for the CoffeeBrk public REST API. */
-const API_BASE = 'https://app.coffeebrk.ai/wp-json/coffeebrk/v1/public';
+/** Shared 2.0 config + normalizers (see coffeebrk-config.js). */
+const { SITE_BASE, API_BASE, paginated, normalizeArticle, normalizeSocial, normalizeCategory } = globalThis.CoffeeBrkConfig;
 
-/** Base URL for the CoffeeBrk Core X-posts REST API. */
-const SOCIAL_API_BASE = 'https://app.coffeebrk.ai/wp-json/coffeebrk/v1';
-
-/** Bearer token for the Core X-posts API — generated in Core → API admin page. */
-const SOCIAL_API_TOKEN = 'cbk_DpmJd-TmT3P_Xz0oRGr3iydzkqY4zAoileEIXZ3IRrk';
+/** Pairing login + synced profile (see coffeebrk-auth.js). */
+const Auth = globalThis.CoffeeBrkAuth;
 
 /** In-memory cache TTL in milliseconds (5 minutes). */
 const CACHE_DURATION = 5 * 60 * 1000;
 
-/** Social feed cache TTL in milliseconds (30 minutes) — Core syncs on a slow cadence. */
+/** Social feed cache TTL in milliseconds (30 minutes) — X posts sync on a slow cadence. */
 const SOCIAL_CACHE_DURATION = 30 * 60 * 1000;
 
 /** Name of the periodic alarm used to refresh the cache. */
@@ -70,7 +68,7 @@ const DEFAULT_SETTINGS = {
         { name: 'YouTube', url: 'https://youtube.com', icon: 'youtube', enabled: true },
         { name: 'GitHub', url: 'https://github.com', icon: 'github', enabled: true },
         { name: 'X', url: 'https://x.com', icon: 'x', enabled: true },
-        { name: 'CoffeeBrk', url: 'https://app.coffeebrk.ai', icon: 'coffeebrk', enabled: true },
+        { name: 'CoffeeBrk', url: SITE_BASE, icon: 'coffeebrk', enabled: true },
         { name: 'ChatGPT', url: 'https://chat.openai.com', icon: 'chatgpt', enabled: true },
         { name: 'LinkedIn', url: 'https://linkedin.com', icon: 'linkedin', enabled: true },
         { name: 'Reddit', url: 'https://reddit.com', icon: 'reddit', enabled: true }
@@ -83,7 +81,6 @@ const DEFAULT_SETTINGS = {
 
     // ── Greeting ───────────────────────────────────────────────────────────
     showGreeting: true,
-    userName: 'Hasan',
     customGreeting: '',
     showDate: true,
     showTime: false,
@@ -119,8 +116,24 @@ chrome.runtime.onInstalled.addListener(async (details) => {
         // Forward-migrate: preserve user values, add any new default keys.
         const { settings = {} } = await chrome.storage.sync.get('settings');
         const mergedSettings = { ...DEFAULT_SETTINGS, ...settings };
+        // 2.1: identity comes from the real Coffeebrk login, never from a
+        // stored display name — drop the legacy fake-identity setting.
+        delete mergedSettings.userName;
+        // 2.0: the built-in CoffeeBrk shortcut follows the configured base
+        // (older installs stored the old WordPress app URL).
+        if (Array.isArray(mergedSettings.shortcuts)) {
+            mergedSettings.shortcuts = mergedSettings.shortcuts.map(s =>
+                s.icon === 'coffeebrk' ? { ...s, url: SITE_BASE } : s);
+        }
         await chrome.storage.sync.set({ settings: mergedSettings });
     }
+    // Refresh the synced profile snapshot if already logged in.
+    Auth.auth().refreshIfLoggedIn().catch(() => { });
+});
+
+/** Browser start: refresh the synced profile snapshot if logged in. */
+chrome.runtime.onStartup.addListener(() => {
+    Auth.auth().refreshIfLoggedIn().catch(() => { });
 });
 
 // ─── In-Memory Cache ──────────────────────────────────────────────────────────
@@ -188,12 +201,14 @@ async function handleMessage(message, sender, sendResponse) {
         switch (message.type) {
             case 'GET_SETTINGS': {
                 const { settings = DEFAULT_SETTINGS } = await chrome.storage.sync.get('settings');
-                sendResponse({ success: true, settings });
+                const { userName, ...rest } = settings; // legacy fake identity, never served
+                sendResponse({ success: true, settings: rest });
                 break;
             }
             case 'UPDATE_SETTINGS': {
                 const current = (await chrome.storage.sync.get('settings')).settings || DEFAULT_SETTINGS;
                 const updated = { ...current, ...message.settings };
+                delete updated.userName; // legacy fake identity, never persisted
                 await chrome.storage.sync.set({ settings: updated });
                 sendResponse({ success: true, settings: updated });
                 break;
@@ -258,13 +273,14 @@ async function fetchArticles(page = 1, category = '') {
     const cached = await getCachedData(cacheKey);
     if (cached) return cached;
 
-    let url = `${API_BASE}/posts?page=${page}&per_page=20`;
+    let url = `${API_BASE}/articles?page=${page}&per_page=20`;
     if (category) url += `&category=${encodeURIComponent(category)}`;
 
-    const response = await fetch(url);
+    const response = await fetch(url, { headers: { 'Accept': 'application/json' } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-    const data = await response.json();
+    const pageData = paginated(await response.json());
+    const data = { ...pageData, items: pageData.items.map(normalizeArticle) };
     await setCachedData(cacheKey, data);
     return data;
 }
@@ -281,17 +297,18 @@ async function fetchCategories() {
     const cached = await getCachedData(cacheKey);
     if (cached) return cached;
 
-    const response = await fetch(`${API_BASE}/categories`);
+    const response = await fetch(`${API_BASE}/categories`, { headers: { 'Accept': 'application/json' } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-    const data = await response.json();
+    const payload = await response.json();
+    const data = (Array.isArray(payload) ? payload : payload.data || []).map(normalizeCategory);
     await setCachedData(cacheKey, data);
     return data;
 }
 
 /**
- * Fetches a page of X posts from the CoffeeBrk Core API, using the in-memory
- * cache (30-minute TTL, since Core only syncs from source on a slow cadence).
+ * Fetches a page of X posts from the public Coffeebrk 2.0 API (no auth), using the in-memory
+ * cache (30-minute TTL, since X posts sync on a slow cadence).
  *
  * @param  {number} [page=1]     1-based page number.
  * @param  {number} [perPage=6]  Items per page.
@@ -303,12 +320,13 @@ async function fetchSocialFeed(page = 1, perPage = 6) {
     const cached = await getCachedData(cacheKey, SOCIAL_CACHE_DURATION);
     if (cached) return cached;
 
-    const response = await fetch(`${SOCIAL_API_BASE}/x-posts?page=${page}&per_page=${perPage}`, {
-        headers: { Authorization: `Bearer ${SOCIAL_API_TOKEN}` }
+    const response = await fetch(`${API_BASE}/social?page=${page}&per_page=${perPage}`, {
+        headers: { 'Accept': 'application/json' }
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-    const data = await response.json();
+    const pageData = paginated(await response.json());
+    const data = { ...pageData, items: pageData.items.map(normalizeSocial) };
     await setCachedData(cacheKey, data);
     return data;
 }
@@ -375,6 +393,9 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     try {
         await fetchArticles(1, '');
         await fetchCategories();
+        // Keep the synced profile (streak/points/notifications) fresh;
+        // a revoked token (401) clears the session inside the auth module.
+        await Auth.auth().refreshIfLoggedIn();
     } catch (e) {
         // Pre-fetch failures are non-critical; the new tab will fetch on demand.
         console.error('[CoffeeBrk] Periodic cache refresh failed:', e);

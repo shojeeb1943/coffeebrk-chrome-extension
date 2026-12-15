@@ -10,13 +10,21 @@
  *  - Support settings export to JSON and import from JSON.
  *  - Populate the default-category dropdown from the live API.
  *
- * @version 1.1.0
+ * @version 2.2.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */
 
 (() => {
     'use strict';
+
+    const { SITE_BASE } = globalThis.CoffeeBrkConfig;
+    const Auth = globalThis.CoffeeBrkAuth;
+
+    let authState = { status: 'logged-out', snapshot: null, pairing: null };
+    let authError = null;
+    let authBusy = false;
+    let authPollGeneration = 0;
 
     // ─── Default Settings ─────────────────────────────────────────────────────
     /**
@@ -46,7 +54,7 @@
             { name: 'YouTube', url: 'https://youtube.com', icon: 'youtube', enabled: true },
             { name: 'GitHub', url: 'https://github.com', icon: 'github', enabled: true },
             { name: 'X', url: 'https://x.com', icon: 'x', enabled: true },
-            { name: 'CoffeeBrk', url: 'https://app.coffeebrk.ai', icon: 'coffeebrk', enabled: true },
+            { name: 'CoffeeBrk', url: SITE_BASE, icon: 'coffeebrk', enabled: true },
             { name: 'ChatGPT', url: 'https://chat.openai.com', icon: 'chatgpt', enabled: true },
             { name: 'LinkedIn', url: 'https://linkedin.com', icon: 'linkedin', enabled: true },
             { name: 'Reddit', url: 'https://reddit.com', icon: 'reddit', enabled: true }
@@ -55,7 +63,6 @@
         searchEngine: 'google',
         showSearchBar: true,
         showGreeting: true,
-        userName: 'Hasan',
         customGreeting: '',
         showDate: true,
         showTime: false,
@@ -82,8 +89,13 @@
      * @returns {Promise<void>}
      */
     async function init() {
+        // "Open App" follows the configured environment (see coffeebrk-config.js).
+        document.querySelectorAll('.about-links a').forEach(a => {
+            if (a.textContent.trim() === 'Open App') a.href = SITE_BASE;
+        });
         await loadSettings();
         setupNavigation();
+        setupAccount();
         setupAppearanceControls();
         setupShortcutsManager();
         setupFeedControls();
@@ -105,6 +117,7 @@
             const response = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
             if (response.success) {
                 currentSettings = { ...DEFAULT_SETTINGS, ...response.settings };
+                delete currentSettings.userName; // legacy fake-identity setting, ignored
             }
         } catch (e) {
             // Background worker unavailable — use local defaults.
@@ -182,6 +195,7 @@
      * @returns {Promise<void>}
      */
     async function saveSettings() {
+        delete currentSettings.userName; // legacy fake-identity setting, never persisted
         try {
             await chrome.runtime.sendMessage({
                 type: 'UPDATE_SETTINGS',
@@ -212,6 +226,186 @@
 
         toastEl.classList.add('show');
         setTimeout(() => toastEl.classList.remove('show'), 3000);
+    }
+
+    // ─── Account (pairing login + synced data) ───────────────────────────
+
+    function setupAccount() {
+        document.getElementById('accountLoginBtn').addEventListener('click', startLogin);
+        document.getElementById('accountCancelBtn').addEventListener('click', cancelLogin);
+        document.getElementById('accountLogoutBtn').addEventListener('click', logout);
+        document.getElementById('accountOpenBtn').addEventListener('click', () => {
+            window.open(Auth.siteUrl(Auth.SITE_PATHS.dashboard), '_blank', 'noopener');
+        });
+        const avatar = document.getElementById('accountAvatar');
+        avatar.addEventListener('error', () => {
+            avatar.hidden = true;
+            const user = authState.snapshot?.user;
+            if (user) showAccountInitials(user);
+        });
+        if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+            chrome.storage.onChanged.addListener((changes, namespace) => {
+                if (namespace !== 'local') return;
+                if (changes[Auth.KEYS.token] || changes[Auth.KEYS.snapshot] || changes[Auth.KEYS.pairing]) {
+                    if (changes[Auth.KEYS.token]?.newValue) authPollGeneration++;
+                    Auth.auth().getState().then(state => {
+                        authState = state;
+                        if (state.status === 'logged-in') authError = null;
+                        renderAccount();
+                        if (state.status === 'waiting') pollForApproval();
+                    }).catch(() => { });
+                }
+            });
+        }
+        refreshAccount();
+    }
+
+    async function refreshAccount() {
+        try {
+            authState = await Auth.auth().getState();
+        } catch (e) {
+            authState = { status: 'logged-out', snapshot: null, pairing: null };
+        }
+        renderAccount();
+        if (authState.status === 'logged-in') {
+            try {
+                const snapshot = await Auth.auth().fetchMe();
+                authState = { status: 'logged-in', snapshot, pairing: null };
+                authError = null;
+            } catch (e) {
+                if (e.code === 'unauthorized') {
+                    authState = { status: 'logged-out', snapshot: null, pairing: null };
+                    authError = Auth.errorMessage(e);
+                }
+            }
+            renderAccount();
+        } else if (authState.status === 'waiting') {
+            pollForApproval();
+        }
+    }
+
+    async function startLogin() {
+        if (authBusy) return;
+        authBusy = true;
+        authError = null;
+        renderAccount();
+        try {
+            const pairing = await Auth.auth().startPairing();
+            authState = { status: 'waiting', snapshot: null, pairing };
+            authBusy = false;
+            renderAccount();
+            pollForApproval();
+        } catch (e) {
+            authBusy = false;
+            authError = Auth.errorMessage(e);
+            renderAccount();
+        }
+    }
+
+    async function pollForApproval() {
+        const generation = ++authPollGeneration;
+        try {
+            const result = await Auth.auth().waitForApproval({
+                isCancelled: () => generation !== authPollGeneration
+            });
+            if (generation !== authPollGeneration) return;
+            authState = { status: 'logged-in', snapshot: result.snapshot, pairing: null };
+            authError = null;
+            renderAccount();
+            showToast('Connected to Coffeebrk');
+            refreshAccount();
+        } catch (e) {
+            if (generation !== authPollGeneration || e.code === 'pairing_cancelled') return;
+            authState = { status: 'logged-out', snapshot: null, pairing: null };
+            authError = Auth.errorMessage(e);
+            renderAccount();
+        }
+    }
+
+    async function cancelLogin() {
+        authPollGeneration++;
+        try { await Auth.auth().cancelPairing(); } catch (e) { }
+        authState = { status: 'logged-out', snapshot: null, pairing: null };
+        authError = null;
+        renderAccount();
+    }
+
+    async function logout() {
+        if (authBusy) return;
+        authBusy = true;
+        renderAccount();
+        await Auth.auth().logout();
+        authBusy = false;
+        authState = { status: 'logged-out', snapshot: null, pairing: null };
+        authError = null;
+        renderAccount();
+        showToast('Disconnected from Coffeebrk');
+    }
+
+    function showAccountInitials(user) {
+        const initials = document.getElementById('accountInitials');
+        initials.textContent = Auth.initials(user.name, user.username);
+        initials.hidden = false;
+    }
+
+    function renderAccount() {
+        const user = authState.snapshot?.user;
+        const loggedIn = authState.status === 'logged-in' && user;
+        const waiting = authState.status === 'waiting';
+
+        document.getElementById('accountUser').hidden = !loggedIn;
+        document.getElementById('accountText').hidden = loggedIn || waiting;
+        document.getElementById('accountWaiting').hidden = !waiting;
+        document.getElementById('accountCode').textContent = authState.pairing?.userCode || '';
+
+        const loginBtn = document.getElementById('accountLoginBtn');
+        loginBtn.hidden = loggedIn || waiting;
+        loginBtn.disabled = authBusy;
+        loginBtn.textContent = authBusy ? 'Opening login…' : (authError ? 'Try connecting again' : 'Connect Coffeebrk account');
+        document.getElementById('accountCancelBtn').hidden = !waiting;
+        document.getElementById('accountOpenBtn').hidden = !loggedIn;
+        const logoutBtn = document.getElementById('accountLogoutBtn');
+        logoutBtn.hidden = !loggedIn;
+        logoutBtn.disabled = authBusy;
+
+        const errorEl = document.getElementById('accountError');
+        errorEl.hidden = !authError || loggedIn || waiting;
+        errorEl.textContent = authError || '';
+
+        const pillsEl = document.getElementById('accountPills');
+        pillsEl.innerHTML = '';
+        const pills = loggedIn ? Auth.summarize(authState.snapshot) : [];
+        pillsEl.hidden = pills.length === 0;
+        pills.forEach(pill => {
+            const a = document.createElement('a');
+            a.className = 'account-pill';
+            a.href = Auth.siteUrl(pill.path);
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            const value = document.createElement('span');
+            value.className = 'account-pill__value';
+            value.textContent = pill.value;
+            const label = document.createElement('span');
+            label.textContent = pill.label;
+            a.append(value, label);
+            pillsEl.appendChild(a);
+        });
+
+        if (loggedIn) {
+            document.getElementById('accountName').textContent = user.name || user.username || 'Coffeebrk member';
+            document.getElementById('accountMeta').textContent =
+                [user.username ? '@' + user.username : null, user.email].filter(Boolean).join(' · ');
+            const avatar = document.getElementById('accountAvatar');
+            document.getElementById('accountInitials').hidden = true;
+            if (user.avatarUrl) {
+                avatar.src = user.avatarUrl;
+                avatar.alt = user.name || '';
+                avatar.hidden = false;
+            } else {
+                avatar.hidden = true;
+                showAccountInitials(user);
+            }
+        }
     }
 
     // ─── Navigation ──────────────────────────────────────────────────────────
@@ -578,6 +772,7 @@
                     const response = await chrome.runtime.sendMessage({ type: 'RESET_SETTINGS' });
                     if (response.success) {
                         currentSettings = { ...DEFAULT_SETTINGS, ...response.settings };
+                        delete currentSettings.userName;
                         applySettingsToUI();
                         showToast('Settings reset to defaults');
                     }
@@ -589,7 +784,8 @@
 
         // Export settings as a downloadable JSON file
         document.getElementById('exportSettings').addEventListener('click', () => {
-            const data = JSON.stringify(currentSettings, null, 2);
+            const { userName, ...exportable } = currentSettings; // never export legacy identity
+            const data = JSON.stringify(exportable, null, 2);
             const blob = new Blob([data], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -615,6 +811,7 @@
                 try {
                     const imported = JSON.parse(event.target.result);
                     currentSettings = { ...DEFAULT_SETTINGS, ...imported };
+                    delete currentSettings.userName; // legacy fake-identity setting, ignored
                     await saveSettings();
                     applySettingsToUI();
                     showToast('Settings imported');

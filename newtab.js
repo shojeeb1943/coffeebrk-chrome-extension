@@ -11,7 +11,7 @@
  *  - Infinite scroll for continuous story discovery.
  *  - Real-time settings sync via chrome.storage.onChanged.
  *
- * @version 1.2.0
+ * @version 2.2.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */
@@ -19,9 +19,10 @@
 (() => {
     'use strict';
 
-    // ─── Config ──────────────────────────────────────────────────────────
-    const API_BASE = 'https://app.coffeebrk.ai/wp-json/coffeebrk/v1/public';
-    const PROFILE_API = 'https://app.coffeebrk.ai/wp-json/coffeebrk/v1/me';
+    // ─── Config (shared, see coffeebrk-config.js) ────────────────────────
+    const { ENVIRONMENT, SITE_BASE, API_BASE, safeHttpUrl, paginated,
+            normalizeArticle, normalizeStory } = globalThis.CoffeeBrkConfig;
+    const Auth = globalThis.CoffeeBrkAuth;
 
     const SEARCH_ENGINES = {
         google: 'https://www.google.com/search',
@@ -39,10 +40,13 @@
     let storiesCache = [];
     let hasMoreArticles = true;
     let autoRefreshTimer = null;
+    let authState = { status: 'logged-out', snapshot: null, pairing: null };
+    let authError = null;
+    let authBusy = false;
+    let authPollGeneration = 0;
 
     const DEFAULT_SETTINGS = {
         theme: 'light',
-        userName: 'Hasan',
         accentColor: '#B46938',
         cardLayout: 'grid',
         showImages: true,
@@ -79,7 +83,19 @@
     const errorState = document.getElementById('error-state');
     const retryBtn = document.getElementById('retry-btn');
     const greetingEl = document.getElementById('greeting');
+    const greetingLineEl = document.getElementById('greeting-line');
+    const greetingLeadEl = document.getElementById('greeting-lead');
+    const greetingWaveEl = document.getElementById('greeting-wave');
     const userNameDisplay = document.getElementById('user-name-display');
+    const authLoginBtn = document.getElementById('auth-login-btn');
+    const authWaitingEl = document.getElementById('auth-waiting');
+    const authCodeEl = document.getElementById('auth-code');
+    const authCancelBtn = document.getElementById('auth-cancel-btn');
+    const authErrorEl = document.getElementById('auth-error');
+    const authPillsEl = document.getElementById('auth-pills');
+    const profileBtn = document.getElementById('profile-btn');
+    const profileAvatar = document.getElementById('profile-avatar');
+    const profileInitials = document.getElementById('profile-initials');
     const searchSection = document.getElementById('search-section');
     const shortcutsSection = document.getElementById('shortcuts-section');
     const searchForm = document.getElementById('search-form');
@@ -97,7 +113,7 @@
     async function init() {
         await loadSettings();
         applySettings();
-        setGreeting();
+        renderGreeting();
         renderShortcuts();
         renderSocialFeed();
         setupEventListeners();
@@ -106,24 +122,180 @@
         // Fetch stories first then articles so we can weave them together
         await fetchStories();
         fetchNews(1);
-        loadProfile();
+        setupAuth();
         setupAutoRefresh();
     }
 
-    // ─── Profile Avatar ──────────────────────────────────────────────────
-    async function loadProfile() {
-        const profileBtn = document.querySelector('.profile-btn');
-        const avatarImg = document.getElementById('profile-avatar');
-        if (!profileBtn || !avatarImg) return;
-        try {
-            const res = await fetch(PROFILE_API, { credentials: 'include' });
-            if (!res.ok) return;
-            const data = await res.json();
-            if (data?.logged_in && data.avatar_url) {
-                avatarImg.src = data.avatar_url;
-                profileBtn.classList.add('has-avatar');
+    // ─── Account / Auth ───────────────────────────────────────────────────
+    // Real identity only, from Coffeebrk pairing login (coffeebrk-auth.js):
+    // logged out → login prompt, waiting → approval code, logged in →
+    // real name/avatar + synced stat pills. No fake/default name anywhere.
+    function setupAuth() {
+        document.querySelectorAll('.brand a, .editorial-footer__logo a')
+            .forEach(a => { a.href = SITE_BASE; });
+
+        authLoginBtn?.addEventListener('click', startLogin);
+        authCancelBtn?.addEventListener('click', cancelLogin);
+        profileBtn?.addEventListener('click', (e) => {
+            if (authState.status === 'logged-out') {
+                e.preventDefault();
+                startLogin();
+            } else if (authState.status === 'waiting') {
+                e.preventDefault();
+                const url = authState.pairing?.verificationUrl;
+                if (url && typeof chrome !== 'undefined' && chrome.tabs?.create) {
+                    chrome.tabs.create({ url });
+                } else if (url) {
+                    window.open(url, '_blank', 'noopener');
+                }
             }
-        } catch (e) { }
+            // logged-in: normal link to the dashboard (href set in render)
+        });
+        if (profileAvatar) {
+            profileAvatar.addEventListener('error', () => {
+                // Avatar failed to load (offline/CSP): fall back to initials.
+                profileBtn?.classList.remove('has-avatar');
+                if (authState.snapshot?.user) showInitials(authState.snapshot.user);
+            });
+        }
+
+        refreshAuthState();
+    }
+
+    /** Renders from the cached snapshot instantly, then syncs/resumes. */
+    async function refreshAuthState() {
+        try {
+            authState = await Auth.auth().getState();
+        } catch (e) {
+            authState = { status: 'logged-out', snapshot: null, pairing: null };
+        }
+        renderGreeting();
+
+        if (authState.status === 'logged-in') {
+            try {
+                const snapshot = await Auth.auth().fetchMe();
+                authState = { status: 'logged-in', snapshot, pairing: null };
+                authError = null;
+            } catch (e) {
+                if (e.code === 'unauthorized') {
+                    authState = { status: 'logged-out', snapshot: null, pairing: null };
+                    authError = Auth.errorMessage(e);
+                }
+                // Network/other: keep showing the cached snapshot.
+            }
+            renderGreeting();
+        } else if (authState.status === 'waiting') {
+            // Pairing started earlier (popup/options/previous tab): resume.
+            pollForApproval();
+        }
+    }
+
+    async function startLogin() {
+        if (authBusy) return;
+        authBusy = true;
+        authError = null;
+        renderGreeting();
+        try {
+            const pairing = await Auth.auth().startPairing();
+            authState = { status: 'waiting', snapshot: null, pairing };
+            authBusy = false;
+            renderGreeting();
+            pollForApproval();
+        } catch (e) {
+            authBusy = false;
+            authError = Auth.errorMessage(e);
+            renderGreeting();
+        }
+    }
+
+    async function pollForApproval() {
+        const generation = ++authPollGeneration;
+        try {
+            const result = await Auth.auth().waitForApproval({
+                isCancelled: () => generation !== authPollGeneration,
+                onUpdate: ({ pairing }) => {
+                    if (generation !== authPollGeneration) return;
+                    authState = { status: 'waiting', snapshot: null, pairing };
+                    renderGreeting();
+                }
+            });
+            if (generation !== authPollGeneration) return;
+            authState = { status: 'logged-in', snapshot: result.snapshot, pairing: null };
+            authError = null;
+            renderGreeting();
+            // Fresh sync (streak/points may have moved since approval).
+            refreshAuthState();
+        } catch (e) {
+            if (generation !== authPollGeneration || e.code === 'pairing_cancelled') return;
+            authState = { status: 'logged-out', snapshot: null, pairing: null };
+            authError = Auth.errorMessage(e);
+            renderGreeting();
+        }
+    }
+
+    async function cancelLogin() {
+        authPollGeneration++;
+        try { await Auth.auth().cancelPairing(); } catch (e) { }
+        authState = { status: 'logged-out', snapshot: null, pairing: null };
+        authError = null;
+        renderGreeting();
+    }
+
+    function showInitials(user) {
+        if (!profileBtn || !profileInitials) return;
+        profileInitials.textContent = Auth.initials(user.name, user.username);
+        profileInitials.hidden = false;
+        profileBtn.classList.add('has-initials');
+    }
+
+    function renderProfileButton() {
+        if (!profileBtn) return;
+        profileBtn.classList.remove('has-avatar', 'has-initials');
+        if (profileInitials) profileInitials.hidden = true;
+
+        if (authState.status === 'logged-in' && authState.snapshot?.user) {
+            const user = authState.snapshot.user;
+            profileBtn.href = Auth.siteUrl(Auth.SITE_PATHS.dashboard);
+            profileBtn.title = user.name ? `${user.name} — open your Coffeebrk dashboard` : 'Open your Coffeebrk dashboard';
+            profileBtn.setAttribute('aria-label', profileBtn.title);
+            if (user.avatarUrl && profileAvatar) {
+                profileAvatar.src = user.avatarUrl;
+                profileAvatar.alt = user.name || '';
+                profileBtn.classList.add('has-avatar');
+            } else {
+                showInitials(user);
+            }
+        } else if (authState.status === 'waiting') {
+            profileBtn.href = authState.pairing?.verificationUrl || SITE_BASE;
+            profileBtn.title = 'Waiting for login approval — click to reopen the approval page';
+            profileBtn.setAttribute('aria-label', profileBtn.title);
+        } else {
+            profileBtn.href = SITE_BASE;
+            profileBtn.title = 'Log in to Coffeebrk';
+            profileBtn.setAttribute('aria-label', 'Log in to Coffeebrk');
+        }
+    }
+
+    function renderPills() {
+        if (!authPillsEl) return;
+        const pills = authState.status === 'logged-in' ? Auth.summarize(authState.snapshot) : [];
+        authPillsEl.innerHTML = '';
+        authPillsEl.hidden = pills.length === 0;
+        pills.forEach(pill => {
+            const a = document.createElement('a');
+            a.className = 'auth-pill';
+            a.href = Auth.siteUrl(pill.path);
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            const value = document.createElement('span');
+            value.className = 'auth-pill__value';
+            value.textContent = pill.value;
+            const label = document.createElement('span');
+            label.className = 'auth-pill__label';
+            label.textContent = pill.label;
+            a.append(value, label);
+            authPillsEl.appendChild(a);
+        });
     }
 
     // ─── Settings ────────────────────────────────────────────────────────
@@ -133,6 +305,7 @@
                 const response = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
                 if (response?.success) {
                     settings = { ...DEFAULT_SETTINGS, ...response.settings };
+                    delete settings.userName; // legacy fake-identity setting, ignored
                     return;
                 }
             }
@@ -166,22 +339,51 @@
     }
 
     // ─── Greeting ────────────────────────────────────────────────────────
-    function setGreeting() {
-        if (!greetingEl) return;
-        if (!settings.showGreeting) {
-            greetingEl.style.display = 'none';
-            return;
-        }
+    function renderGreeting() {
+        if (!greetingEl || !settings) return;
         greetingEl.style.display = 'flex';
+        if (greetingLineEl) greetingLineEl.style.display = settings.showGreeting ? 'flex' : 'none';
 
-        if (settings.customGreeting) {
-            const leadEl = greetingEl.querySelector('.greeting-lead');
-            if (leadEl) leadEl.textContent = settings.customGreeting;
-            if (userNameDisplay) userNameDisplay.textContent = '';
+        const user = authState.snapshot?.user;
+        if (authState.status === 'logged-in' && user) {
+            if (settings.customGreeting) {
+                // User's own text replaces the welcome-back line; it never
+                // stands in for identity (login state is shown separately).
+                greetingLeadEl.textContent = settings.customGreeting;
+                userNameDisplay.textContent = '';
+                greetingWaveEl.hidden = true;
+            } else {
+                greetingLeadEl.textContent = 'Welcome back,';
+                userNameDisplay.textContent = user.firstName || user.name || user.username || '';
+                greetingWaveEl.hidden = !userNameDisplay.textContent;
+            }
+        } else if (authState.status === 'waiting') {
+            greetingLeadEl.textContent = 'Almost there';
+            userNameDisplay.textContent = '';
+            greetingWaveEl.hidden = true;
         } else {
-            const name = settings.userName || 'Hasan';
-            if (userNameDisplay) userNameDisplay.textContent = name;
+            greetingLeadEl.textContent = 'Welcome to Coffeebrk';
+            userNameDisplay.textContent = '';
+            greetingWaveEl.hidden = true;
         }
+
+        if (authLoginBtn) {
+            authLoginBtn.hidden = authState.status !== 'logged-out';
+            authLoginBtn.disabled = authBusy;
+            authLoginBtn.textContent = authBusy ? 'Opening login…' : (authError ? 'Try logging in again' : 'Log in');
+        }
+        if (authWaitingEl) {
+            authWaitingEl.hidden = authState.status !== 'waiting';
+            if (authCodeEl) authCodeEl.textContent = authState.pairing?.userCode || '';
+        }
+        if (authCancelBtn) authCancelBtn.hidden = authState.status !== 'waiting';
+        if (authErrorEl) {
+            authErrorEl.hidden = !authError || authState.status !== 'logged-out';
+            authErrorEl.textContent = authError || '';
+        }
+
+        renderProfileButton();
+        renderPills();
     }
 
     // ─── Shortcuts Rendering (Prefixed / Most Visited) ───────────────────
@@ -217,7 +419,8 @@
 
     function getPrefixedShortcuts() {
         const list = settings.shortcuts || DEFAULT_SETTINGS.shortcuts;
-        const enabled = list.filter(s => s.enabled !== false);
+        const enabled = list.filter(s => s.enabled !== false)
+            .map(s => s.icon === 'coffeebrk' ? { ...s, url: SITE_BASE } : s);
         return enabled.length > 0 ? enabled : DEFAULT_SETTINGS.shortcuts;
     }
 
@@ -356,21 +559,21 @@
     function escapeHtml(str) {
         const div = document.createElement('div');
         div.textContent = str || '';
-        return div.innerHTML;
+        return div.innerHTML.replace(/"/g, '&quot;');
     }
 
     function formatArticleDate(dateStr) {
-        if (!dateStr) return 'September 17, 2025';
+        if (!dateStr) return '';
         try {
             const date = new Date(dateStr);
-            if (isNaN(date.getTime())) return dateStr;
+            if (isNaN(date.getTime())) return '';
             return date.toLocaleDateString('en-US', {
                 month: 'long',
                 day: 'numeric',
                 year: 'numeric'
             });
         } catch (e) {
-            return dateStr;
+            return '';
         }
     }
 
@@ -395,15 +598,16 @@
         try {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 8000);
-            const res = await fetch(`${API_BASE}/stories?limit=20`, {
+            const res = await fetch(`${API_BASE}/stories?per_page=20`, {
                 signal: controller.signal,
                 headers: { 'Accept': 'application/json' }
             });
             clearTimeout(timeout);
             if (res.ok) {
                 const data = await res.json();
-                if (data.items?.length > 0) {
-                    storiesCache = data.items;
+                const items = paginated(data).items.map(normalizeStory);
+                if (items.length > 0) {
+                    storiesCache = items;
                     return;
                 }
             }
@@ -470,8 +674,8 @@
         const card = document.createElement('article');
         card.className = 'article-card';
 
-        const sourceName = article.source || 'Google';
-        const formattedDate = formatArticleDate(article.date || article.published_at || article.date_gmt);
+        const sourceName = article.source || 'Coffeebrk';
+        const formattedDate = formatArticleDate(article.date);
         const fallbackImage = getFallbackImage(article.id || article.title);
         const imageUrl = article.image || getYouTubeThumbnail(article.source_url) || fallbackImage;
 
@@ -506,7 +710,7 @@
         card.addEventListener('click', () => {
             trackArticleRead();
             const target = settings.openLinksIn === 'sameTab' ? '_self' : '_blank';
-            const url = article.source_url || article.permalink || article.link || 'https://coffeebrk.ai';
+            const url = article.source_url || article.permalink || SITE_BASE;
             window.open(url, target);
         });
 
@@ -523,8 +727,8 @@
         const card = document.createElement('article');
         card.className = `reel-card reel-card--col-${colNum}`;
 
-        const sourceName = story.source || 'Google';
-        const formattedDate = formatArticleDate(story.date || 'September 17, 2025');
+        const sourceName = story.source || 'Coffeebrk';
+        const formattedDate = formatArticleDate(story.date);
         const reelFallback = getFallbackImage(story.id || story.title);
         const knownImage = story.image || getYouTubeThumbnail(story.video_url);
         const imageUrl = knownImage || reelFallback;
@@ -574,7 +778,7 @@
                     openVideoModal(story.video_url);
                 }
             } else {
-                window.open('https://coffeebrk.ai', '_blank');
+                window.open(story.permalink || SITE_BASE, '_blank');
             }
         });
 
@@ -603,15 +807,15 @@
     }
 
     function formatTweetDate(dateStr) {
-        if (!dateStr) return '5:10 PM · Jan 27, 2026';
+        if (!dateStr) return '';
         try {
             const date = new Date(dateStr.replace(' ', 'T'));
-            if (isNaN(date.getTime())) return dateStr;
+            if (isNaN(date.getTime())) return '';
             const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
             const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
             return `${time} · ${day}`;
         } catch (e) {
-            return dateStr;
+            return '';
         }
     }
 
@@ -623,77 +827,13 @@
         return html;
     }
 
-    // Fallback curated tweets matching design specs
-    const DEFAULT_FALLBACK_TWEETS = [
-        {
-            id: '1',
-            url: 'https://x.com/tenet_research',
-            posted_at: '2026-01-27 17:10:00',
-            text: '$MSFT $MU $NVDA | US AI stocks rise premarket after a strong Asia tech session and renewed optimism around AI infrastructure spending. Micron\'s $24B Singapore investment and gains in Asian memory names lift sentiment across semis and cloud related stocks.',
-            profile: {
-                display_name: 'TENET RESEARCH',
-                username: 'tenet_research',
-                verified: true
-            },
-            metrics: {
-                likes: 4,
-                replies: 1
-            }
-        },
-        {
-            id: '2',
-            url: 'https://x.com/tenet_research',
-            posted_at: '2026-01-27 17:10:00',
-            text: '$MSFT $MU $NVDA | US AI stocks rise premarket after a strong Asia tech session and renewed optimism around AI infrastructure spending. Micron\'s $24B Singapore investment and gains in Asian memory names lift sentiment across semis and cloud related stocks.',
-            profile: {
-                display_name: 'TENET RESEARCH',
-                username: 'tenet_research',
-                verified: true
-            },
-            metrics: {
-                likes: 4,
-                replies: 1
-            }
-        },
-        {
-            id: '3',
-            url: 'https://x.com/tenet_research',
-            posted_at: '2026-01-27 17:10:00',
-            text: '$MSFT $MU $NVDA | US AI stocks rise premarket after a strong Asia tech session and renewed optimism around AI infrastructure spending. Micron\'s $24B Singapore investment and gains in Asian memory names lift sentiment across semis and cloud related stocks.',
-            profile: {
-                display_name: 'TENET RESEARCH',
-                username: 'tenet_research',
-                verified: true
-            },
-            metrics: {
-                likes: 4,
-                replies: 1
-            }
-        },
-        {
-            id: '4',
-            url: 'https://x.com/tenet_research',
-            posted_at: '2026-01-27 17:10:00',
-            text: '$MSFT $MU $NVDA | US AI stocks rise premarket after a strong Asia tech session and renewed optimism around AI infrastructure spending. Micron\'s $24B Singapore investment and gains in Asian memory names lift sentiment across semis and cloud related stocks.',
-            profile: {
-                display_name: 'TENET RESEARCH',
-                username: 'tenet_research',
-                verified: true
-            },
-            metrics: {
-                likes: 4,
-                replies: 1
-            }
-        }
-    ];
-
     function createTweetCard(post) {
         const card = document.createElement('article');
         card.className = 'tweet-card';
 
         const profile = post.profile || {};
-        const name = profile.display_name || profile.username || 'TENET RESEARCH';
-        const username = profile.username || 'tenet_research';
+        const name = profile.display_name || profile.username || 'Coffeebrk';
+        const username = profile.username || '';
         const metrics = post.metrics || {};
 
         card.innerHTML = `
@@ -703,13 +843,13 @@
                     <div class="tweet-card__meta">
                         <div class="tweet-card__name-row">
                             <span class="tweet-card__name">${escapeHtml(name)}</span>
-                            ${VERIFIED_BADGE_SVG}
+                            ${profile.verified ? VERIFIED_BADGE_SVG : ''}
                         </div>
-                        <div class="tweet-card__handle-row">
+                        ${username ? `<div class="tweet-card__handle-row">
                             <span>@${escapeHtml(username)}</span>
                             <span class="tweet-card__dot">·</span>
                             <a class="tweet-card__follow" href="https://x.com/${encodeURIComponent(username)}" target="_blank" rel="noopener noreferrer">Follow</a>
-                        </div>
+                        </div>` : ''}
                     </div>
                 </div>
                 <span class="tweet-card__x-logo">${X_LOGO_SVG}</span>
@@ -720,7 +860,7 @@
                 ${INFO_ICON_SVG}
             </div>
             <div class="tweet-card__actions">
-                <span class="tweet-action tweet-action--like">${LIKE_ICON_SVG}<span>${formatCompactNumber(metrics.likes || 4)}</span></span>
+                <span class="tweet-action tweet-action--like">${LIKE_ICON_SVG}<span>${formatCompactNumber(metrics.likes ?? 0)}</span></span>
                 <span class="tweet-action">${REPLY_ICON_SVG}<span>Reply</span></span>
                 <span class="tweet-action">${COPY_LINK_SVG}<span>Copy link</span></span>
             </div>
@@ -827,7 +967,7 @@
 
     /**
      * Renders curated X post cards in the right sidebar, sourced from the
-     * background service worker's cached /x-posts feed with AJAX infinite scroll.
+     * background service worker's cached /api/v1/social feed with AJAX infinite scroll.
      */
     async function renderSocialFeed() {
         const sidebar = socialFeedEl?.closest('.sidebar-column');
@@ -845,9 +985,26 @@
 
         const { loading, sentinel } = getOrCreateSocialLoadingElements();
 
+        const showSocialEmpty = (message) => {
+            socialFeedEl.innerHTML = '';
+            const empty = document.createElement('div');
+            empty.className = 'social-feed__loading active';
+            empty.innerHTML = `<span>${escapeHtml(message)}</span>`;
+            socialFeedEl.appendChild(empty);
+            socialFeedEl.appendChild(loading);
+            socialFeedEl.appendChild(sentinel);
+            hasMoreSocialFeed = false;
+        };
+
         try {
             const response = await chrome.runtime.sendMessage({ type: 'GET_SOCIAL_FEED', page: 1, perPage: SOCIAL_PER_PAGE });
-            const items = (response?.success && response?.items?.length > 0) ? response.items : DEFAULT_FALLBACK_TWEETS;
+            const items = (response?.success && response?.items?.length > 0) ? response.items : [];
+            if (items.length === 0) {
+                showSocialEmpty(response?.success
+                    ? 'No X posts available right now.'
+                    : "Couldn't load X posts right now.");
+                return;
+            }
             socialFeedEl.innerHTML = '';
             items.forEach(post => socialFeedEl.appendChild(createTweetCard(post)));
 
@@ -856,18 +1013,12 @@
             socialFeedEl.appendChild(sentinel);
 
             if (items.length < SOCIAL_PER_PAGE || (response?.total_pages && response.total_pages <= 1)) {
-                if (!response?.success || !response?.items?.length) {
-                    hasMoreSocialFeed = false;
-                }
+                hasMoreSocialFeed = false;
             }
 
             setupSocialInfiniteScroll();
         } catch (e) {
-            socialFeedEl.innerHTML = '';
-            DEFAULT_FALLBACK_TWEETS.forEach(post => socialFeedEl.appendChild(createTweetCard(post)));
-            socialFeedEl.appendChild(loading);
-            socialFeedEl.appendChild(sentinel);
-            hasMoreSocialFeed = false;
+            showSocialEmpty("Couldn't load X posts right now.");
         }
     }
 
@@ -894,7 +1045,7 @@
 
         try {
             const perPage = settings.articlesPerPage || 18;
-            let url = `${API_BASE}/posts?page=${page}&per_page=${perPage}`;
+            let url = `${API_BASE}/articles?page=${page}&per_page=${perPage}`;
             if (activeCategory) url += `&category=${encodeURIComponent(activeCategory)}`;
 
             const res = await fetch(url, {
@@ -904,7 +1055,7 @@
 
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-            const data = await res.json();
+            const data = paginated(await res.json());
             totalPages = data.total_pages || 1;
             currentPage = page;
             hasMoreArticles = currentPage < totalPages;
@@ -914,7 +1065,7 @@
                 totalReelsRendered = 0;
             }
 
-            const items = data.items || [];
+            const items = data.items.map(normalizeArticle);
 
             if (items.length === 0 && !append) {
                 emptyState.style.display = 'block';
@@ -939,8 +1090,15 @@
             }
         } catch (err) {
             console.error('[CoffeeBrk] Article fetch failed:', err);
-            currentPage = page;
+            // currentPage only advances on success, so retry/load-more
+            // re-requests the same page instead of skipping it.
             if (!append) {
+                const errorText = errorState.querySelector('p');
+                if (errorText) {
+                    errorText.textContent = ENVIRONMENT === 'local'
+                        ? `The local Coffeebrk server may be off — check ${SITE_BASE} and try again.`
+                        : "We'll try again shortly.";
+                }
                 grid.innerHTML = '';
                 totalReelsRendered = 0;
                 emptyState.style.display = 'none';
@@ -1006,7 +1164,7 @@
     }
 
     async function openVideoModal(url) {
-        const embedUrl = `${API_BASE}/embed?url=${encodeURIComponent(url)}`;
+        const embedApiUrl = `${SITE_BASE}/api/coffeebrk/v1/public/video-embed?url=${encodeURIComponent(url)}`;
         const isVertical = isVerticalVideo(url);
         const container = videoModal.querySelector('.video-modal__container');
 
@@ -1024,19 +1182,22 @@
         document.body.style.overflow = 'hidden';
         updateVideoNavButtons();
 
-        // The backend embed proxy only supports some platforms (e.g. YouTube)
-        // today — it returns a JSON error for others (TikTok/Instagram), which
-        // would otherwise render as a blank iframe. Check first and fall back
-        // to an "open externally" link instead of a broken player.
-        let canEmbed = false;
+        // The 2.0 video-embed endpoint returns JSON { url, embed_url } and
+        // only supports YouTube today — embed_url is null for other
+        // platforms (TikTok/Instagram). Fall back to an "open externally"
+        // link instead of a broken player when there is no embed.
+        let embedUrl = null;
         try {
-            const res = await fetch(embedUrl, { headers: { 'Accept': 'text/html' } });
-            canEmbed = res.ok && (res.headers.get('content-type') || '').includes('text/html');
+            const res = await fetch(embedApiUrl, { headers: { 'Accept': 'application/json' } });
+            if (res.ok) {
+                const data = await res.json();
+                embedUrl = safeHttpUrl(data?.embed_url);
+            }
         } catch (e) { }
 
         if (!videoModal.classList.contains('active')) return; // closed while checking
 
-        if (canEmbed) {
+        if (embedUrl) {
             // Sandboxed so embedded content can play (scripts) and let the
             // user open an explicit "view on X" link as a normal popup, but
             // can never navigate our own top-level page away (no
@@ -1048,7 +1209,7 @@
             // nested iframe to fit). Letting this outer iframe scroll keeps
             // that overflow reachable at one clean, predictable boundary
             // instead of trapped in an inner iframe we can't see or style.
-            videoModalContent.innerHTML = `<iframe src="${embedUrl}" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+            videoModalContent.innerHTML = `<iframe src="${escapeHtml(embedUrl)}" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
         } else {
             videoModalContent.innerHTML = `
                 <div class="video-modal__unavailable">
@@ -1131,11 +1292,25 @@
             chrome.storage.onChanged.addListener((changes, namespace) => {
                 if (namespace === 'sync' && changes.settings) {
                     settings = { ...DEFAULT_SETTINGS, ...changes.settings.newValue };
+                    delete settings.userName; // legacy fake-identity setting, ignored
                     applySettings();
-                    setGreeting();
+                    renderGreeting();
                     fetchNews(1);
                     renderSocialFeed();
                     setupAutoRefresh();
+                }
+                if (namespace === 'local'
+                    && (changes[Auth.KEYS.token] || changes[Auth.KEYS.snapshot] || changes[Auth.KEYS.pairing])) {
+                    // Login/logout/pairing changed in popup, options or
+                    // another tab: re-render from storage. Stop our poll
+                    // loop if a token landed (login finished elsewhere).
+                    if (changes[Auth.KEYS.token]?.newValue) authPollGeneration++;
+                    Auth.auth().getState().then(state => {
+                        authState = state;
+                        if (state.status === 'logged-in') authError = null;
+                        renderGreeting();
+                        if (state.status === 'waiting') pollForApproval();
+                    }).catch(() => { });
                 }
             });
         }

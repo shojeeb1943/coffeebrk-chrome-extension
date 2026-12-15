@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+    <link rel="icon" type="image/x-icon" href="icons/favicon.ico">
     <title>CoffeeBrk</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -13,8 +15,32 @@
     <div class="popup-container">
         <!-- Header -->
         <header class="popup-header">
-            <img src="icons/coffeebrklogo.svg" alt="CoffeeBrk" class="popup-logo">
+            <img src="icons/coffeebrk-logo-white.png" alt="CoffeeBRK.ai" class="popup-logo">
         </header>
+
+        <!-- Account (real Coffeebrk login + synced data) -->
+        <section class="account" id="accountSection">
+            <div class="account-user" id="accountUser" hidden>
+                <img class="account-avatar" id="accountAvatar" alt="" hidden>
+                <span class="account-initials" id="accountInitials" hidden></span>
+                <div class="account-identity">
+                    <span class="account-name" id="accountName"></span>
+                    <span class="account-meta" id="accountMeta"></span>
+                </div>
+            </div>
+            <p class="account-text" id="accountText">Log in to sync your streak, points, notifications and bookmarks.</p>
+            <p class="account-waiting" id="accountWaiting" hidden>
+                Waiting for approval… code <strong id="accountCode"></strong><br>
+                Approve in the tab that opened, then come back here.
+            </p>
+            <div class="account-pills" id="accountPills" hidden></div>
+            <p class="account-error" id="accountError" role="status" hidden></p>
+            <div class="account-actions">
+                <button class="action-btn primary" id="accountLoginBtn">Log in</button>
+                <button class="action-btn" id="accountCancelBtn" hidden>Cancel</button>
+                <button class="action-btn" id="accountLogoutBtn" hidden>Log out</button>
+            </div>
+        </section>
 
         <!-- Quick Stats -->
         <section class="quick-stats">
@@ -30,7 +56,7 @@
 
         <!-- Quick Actions -->
         <section class="quick-actions">
-            <a href="https://app.coffeebrk.ai" target="_blank" class="action-btn primary">
+            <a href="https://coffeebrk.ai" target="_blank" class="action-btn primary">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/>
                     <polyline points="15 3 21 3 21 9"/>
@@ -83,10 +109,12 @@
                 </svg>
                 All Settings
             </a>
-            <span class="version">v1.0.0</span>
+            <span class="version">v2.2.0</span>
         </footer>
     </div>
 
+    <script src="coffeebrk-config.js"></script>
+    <script src="coffeebrk-auth.js"></script>
     <script src="popup.js"></script>
 </body>
 </html>

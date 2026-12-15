@@ -14,13 +14,21 @@
  *  - Articles-read-today counter (sourced from localStorage, stays on-device)
  *  - Refresh feed button (clears background cache and reloads open new-tab pages)
  *
- * @version 1.1.0
+ * @version 2.2.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */
 
 (() => {
     'use strict';
+
+    const { SITE_BASE } = globalThis.CoffeeBrkConfig;
+    const Auth = globalThis.CoffeeBrkAuth;
+
+    let authState = { status: 'logged-out', snapshot: null, pairing: null };
+    let authError = null;
+    let authBusy = false;
+    let authPollGeneration = 0;
 
     // ─── Initialisation ──────────────────────────────────────────────────────
 
@@ -29,8 +37,12 @@
      * @returns {Promise<void>}
      */
     async function init() {
+        // "Open CoffeeBrk" follows the configured environment (see coffeebrk-config.js).
+        const openApp = document.querySelector('.action-btn.primary');
+        if (openApp) openApp.href = SITE_BASE;
         await loadSettings();
         setupControls();
+        setupAccount();
         updateStats();
     }
 
@@ -121,6 +133,185 @@
                 `;
             }, 1500);
         });
+    }
+
+    // ─── Account (pairing login + synced data) ───────────────────────────
+
+    function setupAccount() {
+        document.getElementById('accountLoginBtn').addEventListener('click', startLogin);
+        document.getElementById('accountCancelBtn').addEventListener('click', cancelLogin);
+        document.getElementById('accountLogoutBtn').addEventListener('click', logout);
+        const avatar = document.getElementById('accountAvatar');
+        avatar.addEventListener('error', () => {
+            avatar.hidden = true;
+            const user = authState.snapshot?.user;
+            if (user) showAccountInitials(user);
+        });
+        if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+            chrome.storage.onChanged.addListener((changes, namespace) => {
+                if (namespace !== 'local') return;
+                if (changes[Auth.KEYS.token] || changes[Auth.KEYS.snapshot] || changes[Auth.KEYS.pairing]) {
+                    if (changes[Auth.KEYS.token]?.newValue) authPollGeneration++;
+                    Auth.auth().getState().then(state => {
+                        authState = state;
+                        if (state.status === 'logged-in') authError = null;
+                        renderAccount();
+                    }).catch(() => { });
+                }
+            });
+        }
+        refreshAccount();
+    }
+
+    async function refreshAccount() {
+        try {
+            authState = await Auth.auth().getState();
+        } catch (e) {
+            authState = { status: 'logged-out', snapshot: null, pairing: null };
+        }
+        renderAccount();
+        if (authState.status === 'logged-in') {
+            try {
+                const snapshot = await Auth.auth().fetchMe();
+                authState = { status: 'logged-in', snapshot, pairing: null };
+                authError = null;
+            } catch (e) {
+                if (e.code === 'unauthorized') {
+                    authState = { status: 'logged-out', snapshot: null, pairing: null };
+                    authError = Auth.errorMessage(e);
+                }
+            }
+            renderAccount();
+        } else if (authState.status === 'waiting') {
+            pollForApproval();
+        }
+    }
+
+    async function startLogin() {
+        if (authBusy) return;
+        authBusy = true;
+        authError = null;
+        renderAccount();
+        try {
+            const pairing = await Auth.auth().startPairing();
+            authState = { status: 'waiting', snapshot: null, pairing };
+            authBusy = false;
+            renderAccount();
+            pollForApproval();
+        } catch (e) {
+            authBusy = false;
+            authError = Auth.errorMessage(e);
+            renderAccount();
+        }
+    }
+
+    async function pollForApproval() {
+        const generation = ++authPollGeneration;
+        try {
+            const result = await Auth.auth().waitForApproval({
+                isCancelled: () => generation !== authPollGeneration
+            });
+            if (generation !== authPollGeneration) return;
+            authState = { status: 'logged-in', snapshot: result.snapshot, pairing: null };
+            authError = null;
+            renderAccount();
+            refreshAccount();
+        } catch (e) {
+            if (generation !== authPollGeneration || e.code === 'pairing_cancelled') return;
+            authState = { status: 'logged-out', snapshot: null, pairing: null };
+            authError = Auth.errorMessage(e);
+            renderAccount();
+        }
+    }
+
+    async function cancelLogin() {
+        authPollGeneration++;
+        try { await Auth.auth().cancelPairing(); } catch (e) { }
+        authState = { status: 'logged-out', snapshot: null, pairing: null };
+        authError = null;
+        renderAccount();
+    }
+
+    async function logout() {
+        if (authBusy) return;
+        authBusy = true;
+        renderAccount();
+        await Auth.auth().logout();
+        authBusy = false;
+        authState = { status: 'logged-out', snapshot: null, pairing: null };
+        authError = null;
+        renderAccount();
+        loadSettings(); // bookmarks stat falls back to the local count
+    }
+
+    function showAccountInitials(user) {
+        const initials = document.getElementById('accountInitials');
+        initials.textContent = Auth.initials(user.name, user.username);
+        initials.hidden = false;
+    }
+
+    function renderAccount() {
+        const user = authState.snapshot?.user;
+        const loggedIn = authState.status === 'logged-in' && user;
+        const waiting = authState.status === 'waiting';
+
+        document.getElementById('accountUser').hidden = !loggedIn;
+        document.getElementById('accountText').hidden = loggedIn || waiting;
+        document.getElementById('accountWaiting').hidden = !waiting;
+        document.getElementById('accountCode').textContent = authState.pairing?.userCode || '';
+
+        const loginBtn = document.getElementById('accountLoginBtn');
+        loginBtn.hidden = loggedIn || waiting;
+        loginBtn.disabled = authBusy;
+        loginBtn.textContent = authBusy ? 'Opening login…' : (authError ? 'Try logging in again' : 'Log in');
+        document.getElementById('accountCancelBtn').hidden = !waiting;
+        const logoutBtn = document.getElementById('accountLogoutBtn');
+        logoutBtn.hidden = !loggedIn;
+        logoutBtn.disabled = authBusy;
+
+        const errorEl = document.getElementById('accountError');
+        errorEl.hidden = !authError || loggedIn || waiting;
+        errorEl.textContent = authError || '';
+
+        const pillsEl = document.getElementById('accountPills');
+        pillsEl.innerHTML = '';
+        const pills = loggedIn ? Auth.summarize(authState.snapshot) : [];
+        pillsEl.hidden = pills.length === 0;
+        pills.forEach(pill => {
+            const a = document.createElement('a');
+            a.className = 'account-pill';
+            a.href = Auth.siteUrl(pill.path);
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            const value = document.createElement('span');
+            value.className = 'account-pill__value';
+            value.textContent = pill.value;
+            const label = document.createElement('span');
+            label.textContent = pill.label;
+            a.append(value, label);
+            pillsEl.appendChild(a);
+        });
+
+        if (loggedIn) {
+            document.getElementById('accountName').textContent = user.name || user.username || 'Coffeebrk member';
+            document.getElementById('accountMeta').textContent =
+                [user.username ? '@' + user.username : null, user.email].filter(Boolean).join(' · ');
+            const avatar = document.getElementById('accountAvatar');
+            document.getElementById('accountInitials').hidden = true;
+            if (user.avatarUrl) {
+                avatar.src = user.avatarUrl;
+                avatar.alt = user.name || '';
+                avatar.hidden = false;
+            } else {
+                avatar.hidden = true;
+                showAccountInitials(user);
+            }
+            // Synced bookmarks count wins over the local-only count.
+            const syncedBookmarks = authState.snapshot.bookmarks?.count;
+            if (syncedBookmarks != null) {
+                document.getElementById('bookmarksCount').textContent = syncedBookmarks;
+            }
+        }
     }
 
     // ─── Settings Helpers ────────────────────────────────────────────────────

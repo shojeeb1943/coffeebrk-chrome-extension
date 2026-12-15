@@ -2,15 +2,13 @@
   "manifest_version": 3,
   "name": "CoffeeBrk",
   "short_name": "CoffeeBrk",
-  "version": "1.2.0",
+  "version": "2.2.0",
   "description": "Your personalized new tab with Google search, quick shortcuts, customizable widgets, and the latest tech news curated by AI. Stay productive and informed.",
   "author": "CoffeeBrk.ai",
   "homepage_url": "https://coffeebrk.ai",
-
   "chrome_url_overrides": {
     "newtab": "newtab.html"
   },
-
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
@@ -20,41 +18,39 @@
     },
     "default_title": "CoffeeBrk Settings"
   },
-
   "options_page": "options.html",
-
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
-
   "permissions": [
     "storage",
     "alarms",
     "tabs",
     "topSites"
   ],
-
   "host_permissions": [
-    "https://app.coffeebrk.ai/*"
+    "https://coffeebrk.ai/*",
+    "http://localhost:8001/*"
   ],
-
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://app.coffeebrk.ai https://*.coffeebrk.ai https://www.tiktok.com; frame-src https://app.coffeebrk.ai;"
+    "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: http://localhost:8001; connect-src 'self' https://coffeebrk.ai http://localhost:8001 https://www.tiktok.com; frame-src https://coffeebrk.ai http://localhost:8001 https://www.youtube.com;"
   },
-
   "web_accessible_resources": [
     {
-      "resources": ["icons/*"],
-      "matches": ["https://app.coffeebrk.ai/*"]
+      "resources": [
+        "icons/*"
+      ],
+      "matches": [
+        "https://coffeebrk.ai/*",
+        "http://localhost:8001/*"
+      ]
     }
   ],
-
   "minimum_chrome_version": "102"
 }

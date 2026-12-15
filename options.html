@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+    <link rel="icon" type="image/x-icon" href="icons/favicon.ico">
     <title>CoffeeBrk Settings</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,13 +16,17 @@
         <!-- Header -->
         <header class="settings-header">
             <div class="header-brand">
-                <img src="icons/coffeebrklogo.svg" alt="CoffeeBrk" class="header-logo">
+                <img src="icons/coffeebrk-logo-white.png" alt="CoffeeBRK.ai" class="header-logo">
             </div>
             <p class="header-subtitle">Customize your new tab experience</p>
         </header>
 
         <!-- Settings Navigation -->
         <nav class="settings-nav">
+            <button class="nav-tab" data-section="account">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                Account
+            </button>
             <button class="nav-tab active" data-section="appearance">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
                 Appearance
@@ -45,6 +51,47 @@
 
         <!-- Settings Sections -->
         <main class="settings-main">
+            <!-- Account Section -->
+            <section id="account" class="settings-section">
+                <h2 class="section-title">Account</h2>
+
+                <div class="setting-group">
+                    <div class="account-panel" id="accountPanel">
+                        <div class="account-user" id="accountUser" hidden>
+                            <img class="account-avatar" id="accountAvatar" alt="" hidden>
+                            <span class="account-initials" id="accountInitials" hidden></span>
+                            <div class="account-identity">
+                                <span class="account-name" id="accountName"></span>
+                                <span class="account-meta" id="accountMeta"></span>
+                            </div>
+                        </div>
+                        <p class="account-text" id="accountText">
+                            Not connected. Log in with your Coffeebrk account to sync your real
+                            name, avatar, streak, points, notifications and bookmarks to the
+                            new tab. Login happens on the Coffeebrk website — the extension
+                            never sees your password.
+                        </p>
+                        <p class="account-waiting" id="accountWaiting" hidden>
+                            Waiting for approval… code <strong id="accountCode"></strong><br>
+                            Log in and approve in the tab that opened. This page updates
+                            automatically once you approve.
+                        </p>
+                        <div class="account-pills" id="accountPills" hidden></div>
+                        <p class="account-error" id="accountError" role="status" hidden></p>
+                        <div class="account-actions">
+                            <button class="btn btn-primary" id="accountLoginBtn">Connect Coffeebrk account</button>
+                            <button class="btn btn-secondary" id="accountCancelBtn" hidden>Cancel</button>
+                            <button class="btn btn-secondary" id="accountOpenBtn" hidden>Open Coffeebrk</button>
+                            <button class="btn btn-danger" id="accountLogoutBtn" hidden>Disconnect</button>
+                        </div>
+                        <p class="account-note">
+                            Disconnecting revokes this extension's read-only access token.
+                            You can also revoke it anytime from your Coffeebrk security settings.
+                        </p>
+                    </div>
+                </div>
+            </section>
+
             <!-- Appearance Section -->
             <section id="appearance" class="settings-section active">
                 <h2 class="section-title">Appearance</h2>
@@ -372,7 +419,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label class="setting-label">Show Greeting</label>
-                            <p class="setting-desc">Display a time-based greeting message</p>
+                            <p class="setting-desc">Display the welcome greeting on the new tab</p>
                         </div>
                         <div class="setting-control">
                             <label class="toggle">
@@ -387,7 +434,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label class="setting-label">Custom Greeting</label>
-                            <p class="setting-desc">Optional: Set a custom greeting message</p>
+                            <p class="setting-desc">Optional: your own text instead of “Welcome back, {your name}” when logged in</p>
                         </div>
                         <div class="setting-control">
                             <input type="text" id="customGreeting" placeholder="Hello, Developer!" class="text-input">
@@ -480,12 +527,12 @@
                 </div>
 
                 <div class="about-section">
-                    <img src="icons/coffeebrklogo.svg" alt="CoffeeBrk" class="about-logo">
-                    <p class="about-version">Version 1.0.0</p>
+                    <img src="icons/coffeebrk-logo-white.png" alt="CoffeeBRK.ai" class="about-logo">
+                    <p class="about-version">Version 2.2.0</p>
                     <p class="about-text">Made with love for developers and tech enthusiasts.</p>
                     <div class="about-links">
                         <a href="https://coffeebrk.ai" target="_blank">Website</a>
-                        <a href="https://app.coffeebrk.ai" target="_blank">Open App</a>
+                        <a href="https://coffeebrk.ai" target="_blank">Open Coffeebrk</a>
                         <a href="https://twitter.com/coffeebrkAI" target="_blank">Twitter</a>
                     </div>
                 </div>
@@ -499,6 +546,8 @@
         </div>
     </div>
 
+    <script src="coffeebrk-config.js"></script>
+    <script src="coffeebrk-auth.js"></script>
     <script src="options.js"></script>
 </body>
 </html>
