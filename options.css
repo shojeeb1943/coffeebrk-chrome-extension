@@ -32,9 +32,9 @@
     --danger: #EF4444;
 
     --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 16px;
-    --radius-full: 9999px;
+    --radius-md: 8px;
+    --radius-lg: 8px;
+    --radius-full: 8px;
 
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.15);
     --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.2);
@@ -84,7 +84,7 @@ body {
     margin-bottom: 40px;
     padding: 6px;
     background: var(--bg-secondary);
-    border-radius: var(--radius-lg);
+    border-radius: 8px;
     overflow-x: auto;
 }
 
@@ -95,7 +95,7 @@ body {
     padding: 12px 20px;
     background: transparent;
     border: none;
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     color: var(--text-secondary);
     font-size: 0.9rem;
     font-weight: 500;
@@ -153,7 +153,7 @@ body {
 /* Setting Groups */
 .setting-group {
     background: var(--bg-card);
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     margin-bottom: 12px;
     transition: background var(--duration);
     overflow: hidden;
@@ -221,7 +221,7 @@ body {
     width: 48px;
     height: 28px;
     background: var(--bg-input);
-    border-radius: 28px;
+    border-radius: 8px;
     cursor: pointer;
     transition: all var(--duration);
 }
@@ -274,7 +274,7 @@ body {
     padding: 10px 40px 10px 14px;
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     color: var(--text-primary);
     font-size: 0.9rem;
     font-family: inherit;
@@ -298,7 +298,7 @@ body {
     padding: 10px 14px;
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     color: var(--text-primary);
     font-size: 0.9rem;
     font-family: inherit;
@@ -327,7 +327,7 @@ body {
     justify-content: center;
     background: var(--bg-input);
     border: 2px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     color: var(--text-secondary);
     cursor: pointer;
     transition: all var(--duration);
@@ -358,7 +358,7 @@ body {
     height: 44px;
     padding: 0;
     border: 2px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     cursor: pointer;
     background: transparent;
 }
@@ -366,7 +366,7 @@ body {
 .color-picker::-webkit-color-swatch-wrapper { padding: 3px; }
 .color-picker::-webkit-color-swatch {
     border: none;
-    border-radius: 4px;
+    border-radius: 8px;
 }
 
 .color-presets {
@@ -399,7 +399,7 @@ body {
     gap: 8px;
     padding: 10px 20px;
     border: none;
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     font-size: 0.9rem;
     font-weight: 500;
     font-family: inherit;
@@ -449,7 +449,7 @@ body {
     gap: 12px;
     padding: 14px 16px;
     background: var(--bg-card);
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     cursor: grab;
     transition: background var(--duration);
 }
@@ -462,7 +462,7 @@ body {
 .shortcut-icon {
     width: 36px;
     height: 36px;
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -496,7 +496,7 @@ body {
     justify-content: center;
     background: transparent;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     color: var(--text-muted);
     cursor: pointer;
     transition: all var(--duration);
@@ -525,7 +525,7 @@ body {
 
 .modal-content {
     background: var(--bg-secondary);
-    border-radius: var(--radius-lg);
+    border-radius: 8px;
     padding: 28px;
     width: 100%;
     max-width: 400px;
@@ -560,7 +560,7 @@ body {
     margin-top: 48px;
     padding: 32px;
     background: var(--bg-card);
-    border-radius: var(--radius-lg);
+    border-radius: 8px;
     text-align: center;
 }
 
@@ -594,7 +594,7 @@ body {
     padding: 14px 20px;
     background: var(--bg-secondary);
     border: 1px solid var(--success);
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     box-shadow: var(--shadow-md);
     transform: translateY(100px);
     opacity: 0;
@@ -720,7 +720,7 @@ body {
     color: var(--text-primary);
     text-decoration: none;
     background: var(--accent-soft);
-    border-radius: var(--radius-full);
+    border-radius: 8px;
     padding: 5px 12px;
 }
 

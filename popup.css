@@ -26,8 +26,8 @@
     --accent-soft: rgba(224, 122, 75, 0.12);
 
     --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 16px;
+    --radius-md: 8px;
+    --radius-lg: 8px;
 
     --duration: 200ms;
 }
@@ -71,7 +71,7 @@ body {
 
 .stat-card {
     background: var(--bg-card);
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     padding: 16px;
     text-align: center;
 }
@@ -106,7 +106,7 @@ body {
     padding: 12px 16px;
     background: var(--bg-card);
     border: none;
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     color: var(--text-primary);
     font-size: 0.9rem;
     font-weight: 500;
@@ -137,7 +137,7 @@ body {
 /* Settings */
 .quick-settings {
     background: var(--bg-card);
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     padding: 16px;
 }
 
@@ -184,7 +184,7 @@ body {
     position: absolute;
     inset: 0;
     background: var(--bg-hover);
-    border-radius: 22px;
+    border-radius: 8px;
     cursor: pointer;
     transition: all var(--duration);
 }
@@ -246,7 +246,7 @@ body {
 /* Account */
 .account {
     background: var(--bg-card);
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     padding: 16px;
     display: flex;
     flex-direction: column;
@@ -329,7 +329,7 @@ body {
     color: var(--text-primary);
     text-decoration: none;
     background: var(--accent-soft);
-    border-radius: 9999px;
+    border-radius: 8px;
     padding: 4px 10px;
 }
 

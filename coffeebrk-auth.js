@@ -527,6 +527,100 @@
             }
         }
 
+        /** Authenticated /me/bookmarks request with the stored token. */
+        async function bookmarkRequest(method, path, body) {
+            const stored = await readAll();
+            if (!stored.token) throw AuthError('not_logged_in', 'Not logged in.');
+            let response;
+            try {
+                response = await fetchFn(apiBase + '/me/bookmarks' + path, {
+                    method: method,
+                    headers: Object.assign(
+                        { 'Accept': 'application/json', 'Authorization': 'Bearer ' + stored.token },
+                        body ? { 'Content-Type': 'application/json' } : {}
+                    ),
+                    body: body ? JSON.stringify(body) : undefined
+                });
+            } catch (e) {
+                throw AuthError('network', 'Could not reach Coffeebrk to sync bookmarks.');
+            }
+            if (response.status === 401) {
+                await clearSession();
+                throw AuthError('unauthorized', 'Your Coffeebrk session expired. Log in again.', 401);
+            }
+            return response;
+        }
+
+        async function serverBookmarks() {
+            const items = [];
+            for (let page = 1; page <= 20; page++) {
+                const response = await bookmarkRequest('GET', '?per_page=50&page=' + page);
+                if (!response.ok) {
+                    throw AuthError('http', 'Bookmark sync failed (HTTP ' + response.status + ').', response.status);
+                }
+                const payload = await response.json();
+                const data = Array.isArray(payload && payload.data) ? payload.data : [];
+                items.push(...data);
+                const last = payload && payload.meta && payload.meta.last_page;
+                if (!last || page >= last) return items;
+            }
+            // Never merge against a partial list: it would look like removals.
+            throw AuthError('http', 'Too many bookmarks to sync.');
+        }
+
+        /**
+         * Three-way merge of local bookmark keys against the account.
+         * `base` is what both sides agreed on at the last sync, so removals
+         * (here or on the website) are not mistaken for new saves. Failed
+         * writes stay out of agreement and are retried next time.
+         * Returns { local, base, items, readOnly }; readOnly means the token
+         * predates write access (403) and the user has to log in again.
+         */
+        async function syncBookmarks(local, base) {
+            const items = await serverBookmarks();
+            const server = new Set(items.map(i => String(i.id)));
+            const mine = new Set(local);
+            const agreed = new Set(base);
+            const result = new Set(server);
+            const nextBase = new Set(server);
+            let readOnly = false;
+
+            // Removed on the website since the last sync.
+            for (const key of agreed) {
+                if (!server.has(key)) mine.delete(key);
+            }
+            // Removed here since the last sync.
+            for (const key of agreed) {
+                if (mine.has(key) || !server.has(key)) continue;
+                result.delete(key);
+                const response = await bookmarkRequest('DELETE', '/' + encodeURIComponent(key));
+                if (response.ok) nextBase.delete(key);
+                else if (response.status === 403) readOnly = true;
+            }
+            // Saved here, not yet on the account.
+            for (const key of mine) {
+                if (server.has(key)) continue;
+                if (!/^\d+$/.test(key)) { result.add(key); continue; }
+                const response = await bookmarkRequest('POST', '', { content_item_id: Number(key) });
+                if (response.status === 404) continue; // story no longer published
+                result.add(key);
+                if (response.ok) {
+                    nextBase.add(key);
+                    const saved = await responseData(response);
+                    if (saved.id != null) items.unshift(saved);
+                } else if (response.status === 403) {
+                    readOnly = true;
+                }
+            }
+
+            return {
+                local: [...result],
+                base: [...nextBase],
+                items: items.filter(i => result.has(String(i.id))),
+                readOnly: readOnly
+            };
+        }
+
         /** Revokes the token server-side (best effort) and clears local state. */
         async function logout() {
             const stored = await readAll();
@@ -549,6 +643,7 @@
             cancelPairing: cancelPairing,
             fetchMe: fetchMe,
             refreshIfLoggedIn: refreshIfLoggedIn,
+            syncBookmarks: syncBookmarks,
             logout: logout
         };
     }

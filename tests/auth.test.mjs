@@ -334,3 +334,42 @@ test('/extension/me 404 -> backend_not_deployed, cached session kept', async () 
     await assert.rejects(auth.fetchMe(), (e) => e.code === 'backend_not_deployed');
     assert.equal(storage.data[A.KEYS.token], 'tok');
 });
+
+// Account with bookmarks 1 and 2; records writes.
+function bookmarkAuth(writeStatus = 200) {
+    const writes = [];
+    const auth = A.createAuth({
+        apiBase: 'https://x.test/api/v1',
+        storage: mockStorage({ [A.KEYS.token]: 't' }),
+        fetchFn: async (url, options) => {
+            if (options.method === 'GET') return jsonResponse(200, { data: [{ id: 1 }, { id: 2 }], meta: { last_page: 1 } });
+            writes.push(options.method + ' ' + url.split('/me/bookmarks')[1] + (options.body || ''));
+            return jsonResponse(writeStatus, { data: { id: 3 } });
+        }
+    });
+    return { auth, writes };
+}
+
+test('bookmark sync: uploads local saves, removes local removals, keeps web ones', async () => {
+    const { auth, writes } = bookmarkAuth();
+    const result = await auth.syncBookmarks(['1', '3'], ['1', '2']);
+    assert.deepEqual(writes, ['DELETE /2', 'POST {"content_item_id":3}']);
+    assert.deepEqual(result.local.sort(), ['1', '3']);
+    assert.deepEqual(result.base.sort(), ['1', '3']);
+    assert.equal(result.readOnly, false);
+});
+
+test('bookmark sync: website removal is not re-uploaded', async () => {
+    const { auth, writes } = bookmarkAuth();
+    const result = await auth.syncBookmarks(['1', '2', '9'], ['1', '2', '9']);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(result.local.sort(), ['1', '2']);
+});
+
+test('bookmark sync: read-only token keeps unsynced saves for later', async () => {
+    const { auth } = bookmarkAuth(403);
+    const result = await auth.syncBookmarks(['3'], []);
+    assert.equal(result.readOnly, true);
+    assert.ok(result.local.includes('3'));
+    assert.ok(!result.base.includes('3'));
+});

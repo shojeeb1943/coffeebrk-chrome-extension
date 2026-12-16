@@ -21,8 +21,9 @@
 
     // ─── Config (shared, see coffeebrk-config.js) ────────────────────────
     const { ENVIRONMENT, SITE_BASE, API_BASE, safeHttpUrl, paginated,
-            normalizeArticle, normalizeStory } = globalThis.CoffeeBrkConfig;
+            normalizeArticle, normalizeStory, normalizeCategory } = globalThis.CoffeeBrkConfig;
     const Auth = globalThis.CoffeeBrkAuth;
+    const Sky = globalThis.CoffeeBrkSky;
 
     const SEARCH_ENGINES = {
         google: 'https://www.google.com/search',
@@ -38,6 +39,13 @@
     let activeCategory = '';
     let settings = null;
     let storiesCache = [];
+    let socialCache = [];
+    let loadedArticles = [];
+    let savedOnlyMode = false;
+    let accountBookmarks = [];      // normalized stories saved on the account
+    let bookmarkSyncRunning = false;
+    let bookmarkSyncQueued = false;
+    let bookmarksNeedReconnect = false;
     let hasMoreArticles = true;
     let autoRefreshTimer = null;
     let authState = { status: 'logged-out', snapshot: null, pairing: null };
@@ -54,13 +62,12 @@
         showShortcuts: true,
         shortcutMode: 'prefixed', // 'prefixed' | 'mostVisited'
         shortcuts: [
+            { name: 'Google', url: 'https://google.com', icon: 'google', enabled: true },
             { name: 'YouTube', url: 'https://youtube.com', icon: 'youtube', enabled: true },
-            { name: 'Figma', url: 'https://figma.com', icon: 'figma', enabled: true },
-            { name: 'Claude', url: 'https://claude.ai', icon: 'claude', enabled: true },
             { name: 'GitHub', url: 'https://github.com', icon: 'github', enabled: true },
-            { name: 'Anthropic', url: 'https://anthropic.com', icon: 'anthropic', enabled: true },
-            { name: 'Figma', url: 'https://figma.com', icon: 'figma', enabled: true },
-            { name: 'YouTube', url: 'https://youtube.com', icon: 'youtube', enabled: true }
+            { name: 'X', url: 'https://x.com', icon: 'x', enabled: true },
+            { name: 'Notion', url: 'https://notion.so', icon: 'notion', enabled: true },
+            { name: 'LinkedIn', url: 'https://linkedin.com', icon: 'linkedin', enabled: true }
         ],
         maxShortcuts: 8,
         showSearchBar: true,
@@ -93,6 +100,44 @@
     const authCancelBtn = document.getElementById('auth-cancel-btn');
     const authErrorEl = document.getElementById('auth-error');
     const authPillsEl = document.getElementById('auth-pills');
+    const statsLoggedInEl = document.getElementById('stats-logged-in');
+    const statsGuestEl = document.getElementById('stats-guest');
+    const statsStreakVal = document.getElementById('stats-streak-val');
+    const statsPointsVal = document.getElementById('stats-points-val');
+    const statsLevelVal = document.getElementById('stats-level-val');
+    const statsXpVal = document.getElementById('stats-xp-val');
+    const statsProgressFill = document.getElementById('stats-progress-fill');
+    const statsStreakLink = document.getElementById('stats-streak-link');
+    const statsPointsLink = document.getElementById('stats-points-link');
+    const statsLevelLink = document.getElementById('stats-level-link');
+    const appsBtn = document.getElementById('apps-btn');
+    const appsPopover = document.getElementById('apps-popover');
+    const notifBtn = document.getElementById('notif-btn');
+    const notifPopover = document.getElementById('notif-popover');
+    const notifBadge = document.getElementById('notif-badge');
+    const notifList = document.getElementById('notif-list');
+    const categoryBar = document.getElementById('category-bar');
+    const bentoShowcaseSection = document.getElementById('bento-showcase-section');
+    const bentoShowcase = document.getElementById('bento-showcase');
+    const moreStoriesHeader = document.getElementById('more-stories-header');
+    const reelsSection = document.getElementById('reels-section');
+    const reelsStrip = document.getElementById('reels-strip');
+    const savedCountText = document.getElementById('saved-count-text');
+    const toggleSavedBtn = document.getElementById('toggle-saved-btn');
+    const viewAllBtn = document.getElementById('view-all-btn');
+    const viewSavedBtn = document.getElementById('view-saved-btn');
+    const savedBadge = document.getElementById('saved-badge');
+    const continueReadingBody = document.getElementById('continue-reading-body');
+    const todaysPickBody = document.getElementById('todays-pick-body');
+    const socialSection = document.getElementById('social-section');
+    const searchInput = document.getElementById('search-input');
+    const searchKbd = document.getElementById('search-kbd');
+    const shortcutModal = document.getElementById('shortcut-modal');
+    const shortcutModalBackdrop = document.getElementById('shortcut-modal-backdrop');
+    const shortcutModalForm = document.getElementById('shortcut-modal-form');
+    const shortcutNameInput = document.getElementById('shortcut-name-input');
+    const shortcutUrlInput = document.getElementById('shortcut-url-input');
+    const shortcutCancelBtn = document.getElementById('shortcut-cancel-btn');
     const profileBtn = document.getElementById('profile-btn');
     const profileAvatar = document.getElementById('profile-avatar');
     const profileInitials = document.getElementById('profile-initials');
@@ -111,15 +156,29 @@
 
     // ─── Initialize ──────────────────────────────────────────────────────
     async function init() {
+        // Start real-time sky/sun/moon cycle immediately
+        if (Sky) {
+            Sky.updateSky();
+            setInterval(() => {
+                Sky.updateSky();
+                renderGreeting();
+            }, 30000);
+        }
+
         await loadSettings();
         applySettings();
         renderGreeting();
         renderShortcuts();
+        renderContinueReading(null);
+        updateSavedUI();
         renderSocialFeed();
         setupEventListeners();
         setupVideoModal();
+        setupTopPopovers();
+        setupShortcutModal();
 
-        // Fetch stories first then articles so we can weave them together
+        // Fetch categories, stories, then articles
+        fetchCategories();
         await fetchStories();
         fetchNews(1);
         setupAuth();
@@ -176,8 +235,10 @@
                 const snapshot = await Auth.auth().fetchMe();
                 authState = { status: 'logged-in', snapshot, pairing: null };
                 authError = null;
+                syncAccountBookmarks();
             } catch (e) {
                 if (e.code === 'unauthorized') {
+                    forgetAccountBookmarks();
                     authState = { status: 'logged-out', snapshot: null, pairing: null };
                     authError = Auth.errorMessage(e);
                 }
@@ -187,6 +248,8 @@
         } else if (authState.status === 'waiting') {
             // Pairing started earlier (popup/options/previous tab): resume.
             pollForApproval();
+        } else {
+            forgetAccountBookmarks();
         }
     }
 
@@ -277,6 +340,8 @@
     }
 
     function renderPills() {
+        renderStatsCard();
+        renderNotifications();
         if (!authPillsEl) return;
         const pills = authState.status === 'logged-in' ? Auth.summarize(authState.snapshot) : [];
         authPillsEl.innerHTML = '';
@@ -295,6 +360,90 @@
             label.textContent = pill.label;
             a.append(value, label);
             authPillsEl.appendChild(a);
+        });
+    }
+
+    function renderStatsCard() {
+        if (!statsLoggedInEl || !statsGuestEl) return;
+        const isLoggedIn = authState.status === 'logged-in' && authState.snapshot;
+        statsLoggedInEl.hidden = !isLoggedIn;
+        statsGuestEl.hidden = isLoggedIn;
+
+        if (!isLoggedIn) return;
+
+        const g = authState.snapshot.gamification || {};
+        const streak = g.streak?.current ?? 0;
+        const points = g.points ?? 0;
+        const lvl = g.level?.level ?? 1;
+        const lvlName = g.level?.name || 'New Reader';
+        const xp = g.level?.xp ?? 0;
+        const nextXp = g.level?.nextLevelXp ?? 500;
+        const pct = g.level?.progressPct != null
+            ? Math.max(0, Math.min(100, g.level.progressPct))
+            : (nextXp > 0 ? Math.min(100, Math.round((xp / nextXp) * 100)) : 0);
+
+        if (statsStreakVal) statsStreakVal.textContent = `${streak}-day streak`;
+        if (statsPointsVal) statsPointsVal.textContent = `${points} points`;
+        if (statsLevelVal) statsLevelVal.textContent = `Lv ${lvl}  ${lvlName}`;
+        if (statsXpVal) statsXpVal.textContent = `${xp} / ${nextXp} XP`;
+        if (statsProgressFill) statsProgressFill.style.width = `${pct}%`;
+
+        if (statsStreakLink) statsStreakLink.href = Auth.siteUrl(Auth.SITE_PATHS.streak);
+        if (statsPointsLink) statsPointsLink.href = Auth.siteUrl(Auth.SITE_PATHS.wallet);
+        if (statsLevelLink) statsLevelLink.href = Auth.siteUrl(Auth.SITE_PATHS.level);
+    }
+
+    function renderNotifications() {
+        if (!notifBadge || !notifList) return;
+        const notifs = authState.status === 'logged-in' ? authState.snapshot?.notifications : null;
+        const unread = notifs?.unreadCount || 0;
+        notifBadge.hidden = unread <= 0;
+
+        const recent = Array.isArray(notifs?.recent) ? notifs.recent : [];
+        if (authState.status !== 'logged-in') {
+            notifList.innerHTML = '<p class="top-popover__empty">Log in to see your notifications.</p>';
+            return;
+        }
+        if (recent.length === 0) {
+            notifList.innerHTML = '<p class="top-popover__empty">You\'re all caught up.</p>';
+            return;
+        }
+        notifList.innerHTML = recent.map(n => `
+            <a href="${escapeHtml(Auth.siteUrl(Auth.SITE_PATHS.notifications))}" target="_blank" rel="noopener noreferrer" class="notif-item">
+                ${escapeHtml(n.title || n.message || 'New notification')}
+            </a>
+        `).join('');
+    }
+
+    function setupTopPopovers() {
+        document.querySelectorAll('[data-site-path]').forEach(el => {
+            el.href = Auth.siteUrl(el.getAttribute('data-site-path'));
+        });
+
+        const toggle = (btn, pop, otherPop, otherBtn) => {
+            if (!btn || !pop) return;
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const willOpen = pop.hidden;
+                if (otherPop) otherPop.hidden = true;
+                if (otherBtn) otherBtn.setAttribute('aria-expanded', 'false');
+                pop.hidden = !willOpen;
+                btn.setAttribute('aria-expanded', String(willOpen));
+            });
+        };
+
+        toggle(appsBtn, appsPopover, notifPopover, notifBtn);
+        toggle(notifBtn, notifPopover, appsPopover, appsBtn);
+
+        document.addEventListener('click', (e) => {
+            if (appsPopover && !appsPopover.hidden && !appsPopover.contains(e.target) && e.target !== appsBtn) {
+                appsPopover.hidden = true;
+                appsBtn?.setAttribute('aria-expanded', 'false');
+            }
+            if (notifPopover && !notifPopover.hidden && !notifPopover.contains(e.target) && e.target !== notifBtn) {
+                notifPopover.hidden = true;
+                notifBtn?.setAttribute('aria-expanded', 'false');
+            }
         });
     }
 
@@ -329,6 +478,7 @@
 
         if (searchSection) searchSection.style.display = settings.showSearchBar ? '' : 'none';
         if (shortcutsSection) shortcutsSection.style.display = settings.showShortcuts ? '' : 'none';
+        if (socialSection) socialSection.style.display = settings.showSocialFeed ? '' : 'none';
 
         if (searchForm && settings.searchEngine) {
             searchForm.action = SEARCH_ENGINES[settings.searchEngine] || SEARCH_ENGINES.google;
@@ -339,32 +489,39 @@
     }
 
     // ─── Greeting ────────────────────────────────────────────────────────
+    function getTimeGreeting() {
+        const h = new Date().getHours();
+        if (h >= 5 && h < 12) return 'Good morning,';
+        if (h >= 12 && h < 17) return 'Good afternoon,';
+        if (h >= 17 && h < 21) return 'Good evening,';
+        return 'Good night,';
+    }
+
     function renderGreeting() {
         if (!greetingEl || !settings) return;
-        greetingEl.style.display = 'flex';
+        greetingEl.style.display = 'block';
         if (greetingLineEl) greetingLineEl.style.display = settings.showGreeting ? 'flex' : 'none';
 
+        const timeLead = getTimeGreeting();
         const user = authState.snapshot?.user;
         if (authState.status === 'logged-in' && user) {
             if (settings.customGreeting) {
-                // User's own text replaces the welcome-back line; it never
-                // stands in for identity (login state is shown separately).
                 greetingLeadEl.textContent = settings.customGreeting;
                 userNameDisplay.textContent = '';
                 greetingWaveEl.hidden = true;
             } else {
-                greetingLeadEl.textContent = 'Welcome back,';
-                userNameDisplay.textContent = user.firstName || user.name || user.username || '';
-                greetingWaveEl.hidden = !userNameDisplay.textContent;
+                greetingLeadEl.textContent = timeLead;
+                userNameDisplay.textContent = user.firstName || user.name || user.username || 'Coffeebrk';
+                greetingWaveEl.hidden = false;
             }
         } else if (authState.status === 'waiting') {
             greetingLeadEl.textContent = 'Almost there';
             userNameDisplay.textContent = '';
             greetingWaveEl.hidden = true;
         } else {
-            greetingLeadEl.textContent = 'Welcome to Coffeebrk';
-            userNameDisplay.textContent = '';
-            greetingWaveEl.hidden = true;
+            greetingLeadEl.textContent = settings.customGreeting || timeLead;
+            userNameDisplay.textContent = settings.customGreeting ? '' : 'Coffeebrk';
+            greetingWaveEl.hidden = Boolean(settings.customGreeting);
         }
 
         if (authLoginBtn) {
@@ -437,11 +594,44 @@
         const iconKey = (shortcut.icon || '').toLowerCase();
         const domain = getDomain(url).toLowerCase();
 
+        // Google
+        if (iconKey === 'google' || domain === 'google.com') {
+            return `
+                <div class="shortcut-circle">
+                    <svg viewBox="0 0 24 24">
+                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
+                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z"/>
+                        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"/>
+                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"/>
+                    </svg>
+                </div>`;
+        }
+
+        // Notion
+        if (iconKey === 'notion' || domain.includes('notion.so') || domain.includes('notion.site')) {
+            return `
+                <div class="shortcut-circle shortcut-circle--notion">
+                    <svg viewBox="0 0 24 24" fill="currentColor" style="color:#1F1A17">
+                        <path d="M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.98-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.841-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.886l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952l1.448.327s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.14c-.093-.514.28-.887.747-.933z"/>
+                    </svg>
+                </div>`;
+        }
+
+        // LinkedIn
+        if (iconKey === 'linkedin' || domain.includes('linkedin.com')) {
+            return `
+                <div class="shortcut-circle">
+                    <svg viewBox="0 0 24 24" fill="#0A66C2">
+                        <path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z"/>
+                    </svg>
+                </div>`;
+        }
+
         // YouTube
         if (iconKey === 'youtube' || domain.includes('youtube.com') || domain.includes('youtu.be')) {
             return `
                 <div class="shortcut-circle shortcut-circle--youtube">
-                    <svg viewBox="0 0 24 24" fill="white">
+                    <svg viewBox="0 0 24 24" fill="#FF0000">
                         <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>
                     </svg>
                 </div>`;
@@ -477,7 +667,7 @@
         if (iconKey === 'github' || domain.includes('github.com')) {
             return `
                 <div class="shortcut-circle shortcut-circle--github">
-                    <svg viewBox="0 0 24 24" fill="white">
+                    <svg viewBox="0 0 24 24" fill="currentColor" style="color:#181717">
                         <path d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.865 8.166 6.839 9.489.5.092.682-.217.682-.482 0-.237-.009-.866-.013-1.7-2.782.603-3.369-1.342-3.369-1.342-.454-1.155-1.11-1.462-1.11-1.462-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.831.092-.646.35-1.086.636-1.336-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0112 6.836c.85.004 1.705.114 2.504.336 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.203 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.743 0 .267.18.578.688.48C19.138 20.164 22 16.418 22 12c0-5.523-4.477-10-10-10z"/>
                     </svg>
                 </div>`;
@@ -487,7 +677,7 @@
         if (iconKey === 'x' || domain.includes('x.com') || domain.includes('twitter.com')) {
             return `
                 <div class="shortcut-circle shortcut-circle--x">
-                    <svg viewBox="0 0 24 24" fill="white">
+                    <svg viewBox="0 0 24 24" fill="currentColor" style="color:#0F1419">
                         <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
                     </svg>
                 </div>`;
@@ -513,7 +703,7 @@
         if (iconKey === 'coffeebrk' || domain.includes('coffeebrk.ai')) {
             return `
                 <div class="shortcut-circle shortcut-circle--coffeebrk">
-                    <svg viewBox="0 0 24 24" fill="white"><path d="M2 21V17C2 14.79 3.79 13 6 13H14C16.21 13 18 14.79 18 17V21H2ZM18 9H20C21.1 9 22 9.9 22 11V13C22 14.1 21.1 15 20 15H18V9ZM4 9H16V5C16 3.9 15.1 3 14 3H6C4.9 3 4 3.9 4 5V9Z"/></svg>
+                    <img src="icons/icon-48.png" alt="">
                 </div>`;
         }
 
@@ -523,7 +713,7 @@
 
         return `
             <div class="shortcut-circle shortcut-circle--custom">
-                <img src="${faviconUrl}" alt="${escapeHtml(shortcut.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';">
+                <img src="${faviconUrl}" alt="${escapeHtml(shortcut.name)}">
                 <span class="shortcut-letter" style="display:none">${escapeHtml(initial)}</span>
             </div>`;
     }
@@ -536,23 +726,70 @@
             link.className = 'shortcut-pill';
             link.title = s.name || s.url;
             link.target = settings.openLinksIn === 'sameTab' ? '_self' : '_blank';
-            link.innerHTML = getShortcutIconHtml(s);
+            link.innerHTML = `${getShortcutIconHtml(s)}<span class="shortcut-label">${escapeHtml(s.name || getDomain(s.url))}</span>`;
+            const img = link.querySelector('img');
+            if (img) {
+                img.addEventListener('error', () => {
+                    img.style.display = 'none';
+                    if (img.nextElementSibling) img.nextElementSibling.style.display = 'block';
+                });
+            }
             shortcutsSection.appendChild(link);
         });
 
-        // Add customizable button '+' linking to options
-        const addBtn = document.createElement('a');
-        addBtn.href = 'options.html#shortcuts';
+        // Add button opens quick shortcut modal
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
         addBtn.className = 'shortcut-pill';
-        addBtn.title = 'Customize Shortcuts';
+        addBtn.title = 'Add Shortcut';
         addBtn.innerHTML = `
             <div class="shortcut-circle shortcut-circle--add">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19"/>
                     <line x1="5" y1="12" x2="19" y2="12"/>
                 </svg>
-            </div>`;
+            </div>
+            <span class="shortcut-label">Add</span>`;
+        addBtn.addEventListener('click', openShortcutModal);
         shortcutsSection.appendChild(addBtn);
+    }
+
+    function openShortcutModal() {
+        if (!shortcutModal) return;
+        shortcutModal.hidden = false;
+        if (shortcutNameInput) shortcutNameInput.value = '';
+        if (shortcutUrlInput) shortcutUrlInput.value = '';
+        setTimeout(() => shortcutNameInput?.focus(), 20);
+    }
+
+    function closeShortcutModal() {
+        if (shortcutModal) shortcutModal.hidden = true;
+    }
+
+    function setupShortcutModal() {
+        shortcutCancelBtn?.addEventListener('click', closeShortcutModal);
+        shortcutModalBackdrop?.addEventListener('click', closeShortcutModal);
+        shortcutModalForm?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const name = shortcutNameInput?.value.trim();
+            let url = shortcutUrlInput?.value.trim();
+            if (!name || !url) return;
+            if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+            const validUrl = safeHttpUrl(url);
+            if (!validUrl) return;
+
+            const current = Array.isArray(settings.shortcuts) ? [...settings.shortcuts] : [...DEFAULT_SETTINGS.shortcuts];
+            current.push({ name, url: validUrl, icon: '', enabled: true });
+            settings.shortcuts = current;
+
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                try {
+                    await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings });
+                } catch (err) { }
+            }
+            renderShortcuts();
+            closeShortcutModal();
+        });
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────
@@ -667,34 +904,217 @@
         return FALLBACK_IMAGES[Math.abs(hash) % FALLBACK_IMAGES.length];
     }
 
+    function estimateReadTime(article) {
+        const text = `${article.title || ''} ${article.excerpt || ''}`.trim();
+        const words = text ? text.split(/\s+/).length : 0;
+        if (words > 40) return `${Math.max(3, Math.min(9, Math.round(words / 25)))} min read`;
+        const seed = String(article.id || article.title || '1');
+        let hash = 0;
+        for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+        return `${3 + (Math.abs(hash) % 5)} min read`;
+    }
+
+    function getSavedBookmarks() {
+        try {
+            const raw = localStorage.getItem('coffeebrk_bookmarks');
+            return raw ? JSON.parse(raw) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function toggleBookmark(articleKey) {
+        const list = getSavedBookmarks();
+        const idx = list.indexOf(articleKey);
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push(articleKey);
+        try { localStorage.setItem('coffeebrk_bookmarks', JSON.stringify(list)); } catch (e) { }
+        updateSavedUI();
+        if (savedOnlyMode) renderArticlesView();
+        syncAccountBookmarks();
+        return idx < 0;
+    }
+
+    function readKeyList(storageKey) {
+        try {
+            return JSON.parse(localStorage.getItem(storageKey)) || [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function writeKeyList(storageKey, list) {
+        try { localStorage.setItem(storageKey, JSON.stringify(list)); } catch (e) { }
+    }
+
+    async function syncAccountBookmarks() {
+        if (authState.status !== 'logged-in') return;
+        if (bookmarkSyncRunning) { bookmarkSyncQueued = true; return; }
+        bookmarkSyncRunning = true;
+        try {
+            const before = getSavedBookmarks();
+            const result = await Auth.auth().syncBookmarks(before, readKeyList('coffeebrk_bookmarks_synced'));
+            // Keep clicks made while the sync was in flight.
+            const now = getSavedBookmarks();
+            const merged = new Set(result.local);
+            now.filter(k => !before.includes(k)).forEach(k => merged.add(k));
+            before.filter(k => !now.includes(k)).forEach(k => merged.delete(k));
+            writeKeyList('coffeebrk_bookmarks', [...merged]);
+            writeKeyList('coffeebrk_bookmarks_synced', result.base);
+            accountBookmarks = result.items.map(normalizeArticle);
+            bookmarksNeedReconnect = result.readOnly;
+            updateSavedUI();
+            refreshBookmarkViews();
+        } catch (e) {
+            // Offline or server error: local bookmarks stay and retry later.
+            console.warn('[CoffeeBrk] Bookmark sync failed:', e.message);
+        } finally {
+            bookmarkSyncRunning = false;
+            if (bookmarkSyncQueued) {
+                bookmarkSyncQueued = false;
+                syncAccountBookmarks();
+            }
+        }
+    }
+
+    /** After logout, drop the account's copies so they can't reach another account. */
+    function forgetAccountBookmarks() {
+        const synced = readKeyList('coffeebrk_bookmarks_synced');
+        accountBookmarks = [];
+        bookmarksNeedReconnect = false;
+        if (synced.length === 0) return;
+        writeKeyList('coffeebrk_bookmarks', getSavedBookmarks().filter(k => !synced.includes(k)));
+        writeKeyList('coffeebrk_bookmarks_synced', []);
+        updateSavedUI();
+        refreshBookmarkViews();
+    }
+
+    function refreshBookmarkViews() {
+        if (isLoading) return;
+        if (savedOnlyMode || loadedArticles.length > 0) renderArticlesView();
+    }
+
+    function updateSavedUI() {
+        const count = getSavedBookmarks().length;
+        if (savedBadge) savedBadge.textContent = String(count);
+        if (savedCountText) {
+            savedCountText.textContent = bookmarksNeedReconnect
+                ? 'Log out and back in to sync bookmarks'
+                : count === 1
+                ? '1 saved story for later'
+                : `${count} saved stories for later`;
+        }
+    }
+
+    function setSavedViewMode(enabled) {
+        savedOnlyMode = Boolean(enabled);
+        viewAllBtn?.classList.toggle('active', !savedOnlyMode);
+        viewSavedBtn?.classList.toggle('active', savedOnlyMode);
+        if (toggleSavedBtn) {
+            toggleSavedBtn.querySelector('span').textContent = savedOnlyMode ? 'Back to all' : 'View saved';
+        }
+        renderArticlesView();
+    }
+
     /**
-     * Standard News Article Card
+     * 2x2 Full-bleed Bento Hero Card
+     */
+    function createBentoHeroCard(article) {
+        const card = document.createElement('article');
+        card.className = 'bento-hero-card';
+
+        const categoryTag = (article.category?.name || article.source || 'Coffeebrk').toUpperCase();
+        const readTime = estimateReadTime(article);
+        const fallbackImage = getFallbackImage(article.id || article.title);
+        const imageUrl = article.image || getYouTubeThumbnail(article.source_url) || fallbackImage;
+        const bookmarkKey = String(article.id || article.permalink || article.title);
+        const isBookmarked = getSavedBookmarks().includes(bookmarkKey);
+
+        card.innerHTML = `
+            <img class="bento-hero-card__img" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.title)}" loading="lazy">
+            <div class="bento-hero-card__scrim"></div>
+            <div class="bento-hero-card__content">
+                <span class="bento-hero-card__pill">✦ ${escapeHtml(categoryTag)}</span>
+                <h3 class="bento-hero-card__title">${escapeHtml(article.title)}</h3>
+                ${article.excerpt ? `<p class="bento-hero-card__excerpt">${escapeHtml(article.excerpt)}</p>` : ''}
+                <div class="bento-hero-card__footer">
+                    <span class="article-card__readtime">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+                        </svg>
+                        ${escapeHtml(readTime)}
+                    </span>
+                    <button type="button" class="article-card__bookmark ${isBookmarked ? 'is-bookmarked' : ''}" title="Save story" aria-label="Save story">
+                        <svg viewBox="0 0 24 24" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        const img = card.querySelector('.bento-hero-card__img');
+        if (img) img.addEventListener('error', function () { this.src = fallbackImage; });
+
+        const bookmarkBtn = card.querySelector('.article-card__bookmark');
+        bookmarkBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const saved = toggleBookmark(bookmarkKey);
+            bookmarkBtn.classList.toggle('is-bookmarked', saved);
+            const svg = bookmarkBtn.querySelector('svg');
+            if (svg) svg.setAttribute('fill', saved ? 'currentColor' : 'none');
+        });
+
+        card.addEventListener('click', () => {
+            trackArticleRead();
+            const url = article.permalink || article.source_url || SITE_BASE;
+            saveContinueReading({ title: article.title, url, image: imageUrl, progress: 62 });
+            const target = settings.openLinksIn === 'sameTab' ? '_self' : '_blank';
+            window.open(url, target);
+        });
+
+        return card;
+    }
+
+    /**
+     * Standard Article Card (layered sheet style with floating source/category pill)
      */
     function createArticleCard(article) {
         const card = document.createElement('article');
         card.className = 'article-card';
 
-        const sourceName = article.source || 'Coffeebrk';
-        const formattedDate = formatArticleDate(article.date);
+        const categoryName = article.category?.name || article.source || 'Blog';
+        const readTime = estimateReadTime(article);
         const fallbackImage = getFallbackImage(article.id || article.title);
         const imageUrl = article.image || getYouTubeThumbnail(article.source_url) || fallbackImage;
+        const bookmarkKey = String(article.id || article.permalink || article.title);
+        const isBookmarked = getSavedBookmarks().includes(bookmarkKey);
+        const logoHtml = article.source_logo_url
+            ? `<img class="article-card__badge-logo" src="${escapeHtml(article.source_logo_url)}" alt="">`
+            : `<span class="article-card__badge-dot" aria-hidden="true">${escapeHtml(categoryName.charAt(0).toUpperCase())}</span>`;
 
         card.innerHTML = `
             <div class="article-card__thumb">
                 <img class="article-card__img" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.title)}" loading="lazy">
+                <div class="article-card__badge">
+                    ${logoHtml}
+                    <span class="article-card__badge-text">${escapeHtml(categoryName)}</span>
+                </div>
             </div>
             <div class="article-card__body">
-                <span class="article-card__source">${escapeHtml(sourceName)}</span>
                 <h3 class="article-card__title">${escapeHtml(article.title)}</h3>
                 <div class="article-card__footer">
-                    <span class="article-card__date">${escapeHtml(formattedDate)}</span>
-                    <span class="article-card__link-icon" title="Read Article">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="3" width="18" height="18" rx="3"/>
-                            <path d="M10 14L15 9"/>
-                            <path d="M11 9h4v4"/>
+                    <span class="article-card__readtime">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
                         </svg>
+                        ${escapeHtml(readTime)}
                     </span>
+                    <button type="button" class="article-card__bookmark ${isBookmarked ? 'is-bookmarked' : ''}" title="Save story" aria-label="Save story">
+                        <svg viewBox="0 0 24 24" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                        </svg>
+                    </button>
                 </div>
             </div>
         `;
@@ -707,10 +1127,32 @@
             });
         }
 
+        const logoImg = card.querySelector('.article-card__badge-logo');
+        if (logoImg) {
+            logoImg.addEventListener('error', function () {
+                this.style.display = 'none';
+            });
+        }
+
+        const bookmarkBtn = card.querySelector('.article-card__bookmark');
+        bookmarkBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const saved = toggleBookmark(bookmarkKey);
+            bookmarkBtn.classList.toggle('is-bookmarked', saved);
+            const svg = bookmarkBtn.querySelector('svg');
+            if (svg) svg.setAttribute('fill', saved ? 'currentColor' : 'none');
+        });
+
         card.addEventListener('click', () => {
             trackArticleRead();
+            const url = article.permalink || article.source_url || SITE_BASE;
+            saveContinueReading({
+                title: article.title,
+                url,
+                image: imageUrl,
+                progress: 62
+            });
             const target = settings.openLinksIn === 'sameTab' ? '_self' : '_blank';
-            const url = article.source_url || article.permalink || SITE_BASE;
             window.open(url, target);
         });
 
@@ -966,59 +1408,294 @@
     }
 
     /**
-     * Renders curated X post cards in the right sidebar, sourced from the
-     * background service worker's cached /api/v1/social feed with AJAX infinite scroll.
+     * Fetches curated X post cards into socialCache so they can be woven
+     * directly between article posts in the main grid.
      */
     async function renderSocialFeed() {
-        const sidebar = socialFeedEl?.closest('.sidebar-column');
-        if (!socialFeedEl || !sidebar) return;
-
         if (!settings.showSocialFeed) {
-            sidebar.style.setProperty('display', 'none');
+            socialCache = [];
+            if (loadedArticles.length > 0) renderArticlesView();
             return;
         }
 
-        sidebar.style.removeProperty('display');
-        socialFeedPage = 1;
-        hasMoreSocialFeed = true;
-        isSocialFeedLoading = false;
-
-        const { loading, sentinel } = getOrCreateSocialLoadingElements();
-
-        const showSocialEmpty = (message) => {
-            socialFeedEl.innerHTML = '';
-            const empty = document.createElement('div');
-            empty.className = 'social-feed__loading active';
-            empty.innerHTML = `<span>${escapeHtml(message)}</span>`;
-            socialFeedEl.appendChild(empty);
-            socialFeedEl.appendChild(loading);
-            socialFeedEl.appendChild(sentinel);
-            hasMoreSocialFeed = false;
-        };
-
         try {
-            const response = await chrome.runtime.sendMessage({ type: 'GET_SOCIAL_FEED', page: 1, perPage: SOCIAL_PER_PAGE });
-            const items = (response?.success && response?.items?.length > 0) ? response.items : [];
-            if (items.length === 0) {
-                showSocialEmpty(response?.success
-                    ? 'No X posts available right now.'
-                    : "Couldn't load X posts right now.");
-                return;
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                const response = await chrome.runtime.sendMessage({ type: 'GET_SOCIAL_FEED', page: 1, perPage: 12 });
+                socialCache = (response?.success && Array.isArray(response.items)) ? response.items : [];
             }
-            socialFeedEl.innerHTML = '';
-            items.forEach(post => socialFeedEl.appendChild(createTweetCard(post)));
-
-            // Append loading spinner and sentinel for infinite scroll
-            socialFeedEl.appendChild(loading);
-            socialFeedEl.appendChild(sentinel);
-
-            if (items.length < SOCIAL_PER_PAGE || (response?.total_pages && response.total_pages <= 1)) {
-                hasMoreSocialFeed = false;
-            }
-
-            setupSocialInfiniteScroll();
         } catch (e) {
-            showSocialEmpty("Couldn't load X posts right now.");
+            socialCache = [];
+        }
+
+        if (loadedArticles.length > 0) {
+            renderArticlesView();
+        }
+    }
+
+    // ─── Categories Filter Bar ───────────────────────────────────────────
+    const DEFAULT_CATEGORIES = [
+        { slug: 'ai', name: 'AI' },
+        { slug: 'productivity', name: 'Productivity' },
+        { slug: 'tech', name: 'Tech' },
+        { slug: 'business', name: 'Business' },
+        { slug: 'design', name: 'Design' }
+    ];
+
+    function getCategoryIcon(slug, name) {
+        const s = `${slug || ''} ${name || ''}`.toLowerCase();
+        if (!slug) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 12l2 2 4-4"/></svg>';
+        }
+        if (s.includes('event') || s.includes('calendar')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+        }
+        if (s.includes('blog') || s.includes('writ')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+        }
+        if (s.includes('shot') || s.includes('break')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+        }
+        if (s.includes('communit')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+        }
+        if (s.includes('deep') || s.includes('ai')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9l2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9l2.12-2.12"/></svg>';
+        }
+        if (s.includes('prod')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 10h8M8 14h5"/></svg>';
+        }
+        if (s.includes('tech')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
+        }
+        if (s.includes('bus')) {
+            return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>';
+        }
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>';
+    }
+
+    async function fetchCategories() {
+        let categories = DEFAULT_CATEGORIES;
+        try {
+            const res = await fetch(`${API_BASE}/categories`, { headers: { 'Accept': 'application/json' } });
+            if (res.ok) {
+                const json = await res.json();
+                const list = (Array.isArray(json) ? json : (json?.data || []))
+                    .map(normalizeCategory)
+                    .filter(c => c.slug && c.name);
+                if (list.length > 0) categories = list;
+            }
+        } catch (e) { }
+        renderCategories(categories);
+    }
+
+    function renderCategories(categories) {
+        if (!categoryBar) return;
+        categoryBar.innerHTML = '';
+
+        const primary = [{ slug: '', name: 'For you' }, ...categories.slice(0, 4)];
+        const overflow = categories.slice(4);
+
+        primary.forEach(cat => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `cat-pill ${activeCategory === cat.slug ? 'active' : ''}`;
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', String(activeCategory === cat.slug));
+            btn.innerHTML = `${getCategoryIcon(cat.slug, cat.name)}<span>${escapeHtml(cat.name)}</span>`;
+            btn.addEventListener('click', () => {
+                if (activeCategory === cat.slug) return;
+                activeCategory = cat.slug;
+                renderCategories(categories);
+                fetchNews(1);
+            });
+            categoryBar.appendChild(btn);
+        });
+
+        if (overflow.length > 0) {
+            const wrap = document.createElement('div');
+            wrap.className = 'cat-more-wrap';
+            const moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'cat-pill';
+            moreBtn.innerHTML = '<span>More ▾</span>';
+
+            const menu = document.createElement('div');
+            menu.className = 'cat-more-menu';
+            menu.hidden = true;
+            overflow.forEach(cat => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = `cat-more-item ${activeCategory === cat.slug ? 'active' : ''}`;
+                item.textContent = cat.name;
+                item.addEventListener('click', () => {
+                    activeCategory = cat.slug;
+                    menu.hidden = true;
+                    renderCategories(categories);
+                    fetchNews(1);
+                });
+                menu.appendChild(item);
+            });
+
+            moreBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                menu.hidden = !menu.hidden;
+            });
+            document.addEventListener('click', () => { menu.hidden = true; });
+
+            wrap.append(moreBtn, menu);
+            categoryBar.appendChild(wrap);
+        }
+    }
+
+    // ─── Sidebar: Continue Reading & Today's Pick ────────────────────────
+    function saveContinueReading(entry) {
+        try {
+            localStorage.setItem('coffeebrk_continue_reading', JSON.stringify(entry));
+            renderContinueReading();
+        } catch (e) { }
+    }
+
+    function renderContinueReading(fallbackArticle) {
+        if (!continueReadingBody) return;
+        let item = null;
+        try {
+            const raw = localStorage.getItem('coffeebrk_continue_reading');
+            if (raw) item = JSON.parse(raw);
+        } catch (e) { }
+
+        if (!item && fallbackArticle) {
+            item = {
+                title: fallbackArticle.title,
+                url: fallbackArticle.permalink || fallbackArticle.source_url || SITE_BASE,
+                image: fallbackArticle.image || getFallbackImage(fallbackArticle.id || fallbackArticle.title),
+                progress: 15,
+                isSuggested: true
+            };
+        }
+
+        if (!item) {
+            continueReadingBody.innerHTML = '<p class="top-popover__empty">Pick a story to start reading.</p>';
+            return;
+        }
+
+        const pct = Math.max(0, Math.min(100, Number(item.progress) || 0));
+        const pctLabel = item.isSuggested ? 'Start' : `${pct}%`;
+        continueReadingBody.innerHTML = `
+            <a href="${escapeHtml(item.url)}" target="${settings?.openLinksIn === 'sameTab' ? '_self' : '_blank'}" rel="noopener noreferrer" class="continue-item">
+                <div class="continue-item__row">
+                    <img class="continue-item__thumb" src="${escapeHtml(item.image || getFallbackImage(item.title))}" alt="">
+                    <span class="continue-item__title">${escapeHtml(item.title)}</span>
+                    <span class="continue-item__chevron" aria-hidden="true">›</span>
+                </div>
+                <div class="continue-progress-row">
+                    <div class="continue-progress-track">
+                        <div class="continue-progress-fill" style="width: ${pct}%;"></div>
+                    </div>
+                    <span class="continue-progress-pct">${pctLabel}</span>
+                </div>
+            </a>
+        `;
+    }
+
+    function renderTodaysPick(article) {
+        if (!todaysPickBody) return;
+        if (!article) {
+            todaysPickBody.innerHTML = '<div class="briefing-pick-link"><span class="briefing-pick-badge">✦ Today\'s Pick</span><h3 class="briefing-pick-title">Loading today\'s featured story…</h3></div>';
+            return;
+        }
+        const url = article.permalink || article.source_url || SITE_BASE;
+        const readTime = estimateReadTime(article);
+        const fallbackImage = getFallbackImage(article.id || article.title);
+        const imageUrl = article.image || getYouTubeThumbnail(article.source_url) || fallbackImage;
+
+        todaysPickBody.innerHTML = `
+            <img class="briefing-pick-bg" src="${escapeHtml(imageUrl)}" alt="">
+            <div class="briefing-pick-scrim"></div>
+            <a href="${escapeHtml(url)}" target="${settings?.openLinksIn === 'sameTab' ? '_self' : '_blank'}" rel="noopener noreferrer" class="briefing-pick-link">
+                <span class="briefing-pick-badge">✦ Today's Pick</span>
+                <h3 class="briefing-pick-title">${escapeHtml(article.title)}</h3>
+                <div class="briefing-pick-footer">
+                    <span>${escapeHtml(readTime)}</span>
+                    <span class="briefing-pick-cta">Read story →</span>
+                </div>
+            </a>
+        `;
+        const bgImg = todaysPickBody.querySelector('.briefing-pick-bg');
+        if (bgImg) bgImg.addEventListener('error', function () { this.src = fallbackImage; });
+    }
+
+    function renderReelsStrip() {
+        if (!reelsSection || !reelsStrip) return;
+        if (!storiesCache || storiesCache.length === 0) {
+            reelsSection.hidden = true;
+            return;
+        }
+        reelsStrip.innerHTML = '';
+        storiesCache.slice(0, 4).forEach((story, idx) => {
+            reelsStrip.appendChild(createReelCard(story, idx + 1));
+        });
+        reelsSection.hidden = savedOnlyMode;
+    }
+
+    function renderArticlesView() {
+        const savedKeys = getSavedBookmarks();
+        // Account bookmarks may be older than anything in the loaded feed.
+        const byKey = new Map([...accountBookmarks, ...loadedArticles]
+            .map(a => [String(a.id || a.permalink || a.title), a]));
+        const sourceList = savedOnlyMode
+            ? savedKeys.map(k => byKey.get(k)).filter(Boolean).reverse()
+            : loadedArticles;
+
+        if (reelsSection) reelsSection.hidden = savedOnlyMode || storiesCache.length === 0;
+
+        if (bentoShowcase) bentoShowcase.innerHTML = '';
+        grid.innerHTML = '';
+
+        if (sourceList.length === 0) {
+            if (bentoShowcaseSection) bentoShowcaseSection.hidden = true;
+            if (moreStoriesHeader) moreStoriesHeader.hidden = true;
+            emptyState.style.display = 'block';
+            const h3 = emptyState.querySelector('h3');
+            const p = emptyState.querySelector('p');
+            if (savedOnlyMode) {
+                if (h3) h3.textContent = 'No saved stories yet';
+                if (p) p.textContent = 'Click the bookmark icon on any story to save it here.';
+            } else {
+                if (h3) h3.textContent = 'No stories yet';
+                if (p) p.textContent = 'Check back later for the latest news from CoffeeBrk.';
+            }
+            if (loadMoreContainer) loadMoreContainer.style.display = 'none';
+            return;
+        }
+
+        emptyState.style.display = 'none';
+        errorState.style.display = 'none';
+
+        if (!savedOnlyMode && bentoShowcase && bentoShowcaseSection) {
+            bentoShowcaseSection.hidden = false;
+            const showcaseItems = sourceList.slice(0, 5);
+            showcaseItems.forEach((article, idx) => {
+                bentoShowcase.appendChild(idx === 0 ? createBentoHeroCard(article) : createArticleCard(article, false));
+            });
+
+            const restItems = sourceList.slice(5);
+            if (moreStoriesHeader) moreStoriesHeader.hidden = restItems.length === 0;
+            let tweetIdx = 0;
+            const canWeaveTweets = settings.showSocialFeed && socialCache.length > 0;
+            restItems.forEach((article, i) => {
+                grid.appendChild(createArticleCard(article));
+                if (canWeaveTweets && (i + 1) % 3 === 0 && tweetIdx < socialCache.length) {
+                    grid.appendChild(createTweetCard(socialCache[tweetIdx++]));
+                }
+            });
+            if (loadMoreContainer) loadMoreContainer.style.display = hasMoreArticles ? 'flex' : 'none';
+        } else {
+            if (bentoShowcaseSection) bentoShowcaseSection.hidden = true;
+            if (moreStoriesHeader) moreStoriesHeader.hidden = true;
+            sourceList.forEach((article) => {
+                grid.appendChild(createArticleCard(article, false));
+            });
+            if (loadMoreContainer) loadMoreContainer.style.display = 'none';
         }
     }
 
@@ -1028,6 +1705,8 @@
         isLoading = true;
 
         if (!append) {
+            loadedArticles = [];
+            if (bentoShowcase) bentoShowcase.innerHTML = '';
             showSkeletons();
             emptyState.style.display = 'none';
             errorState.style.display = 'none';
@@ -1060,34 +1739,19 @@
             currentPage = page;
             hasMoreArticles = currentPage < totalPages;
 
-            if (!append) {
-                grid.innerHTML = '';
-                totalReelsRendered = 0;
-            }
-
             const items = data.items.map(normalizeArticle);
+            loadedArticles = append ? [...loadedArticles, ...items] : items;
 
-            if (items.length === 0 && !append) {
-                emptyState.style.display = 'block';
-                errorState.style.display = 'none';
-                if (loadMoreContainer) loadMoreContainer.style.display = 'none';
-            } else {
-                // Weave Stories/Reels and News into the Bento Box dense feed (Left -> Right -> Center)
-                items.forEach((article, i) => {
-                    // Insert a tall reel every 4 articles (indices 0, 4, 8, etc.)
-                    if (storiesCache.length > 0 && i % 4 === 0) {
-                        const story = storiesCache[totalReelsRendered % storiesCache.length];
-                        const colNum = REEL_COLUMNS[totalReelsRendered % REEL_COLUMNS.length];
-                        grid.appendChild(createReelCard(story, colNum));
-                        totalReelsRendered++;
-                    }
-                    grid.appendChild(createArticleCard(article));
-                });
-
-                emptyState.style.display = 'none';
-                errorState.style.display = 'none';
-                if (loadMoreContainer) loadMoreContainer.style.display = hasMoreArticles ? 'flex' : 'none';
+            if (!append && loadedArticles.length > 0) {
+                renderTodaysPick(loadedArticles[5] || loadedArticles[2] || loadedArticles[0]);
+                renderContinueReading(loadedArticles[1] || loadedArticles[0]);
             }
+
+            if (!append) {
+                renderReelsStrip();
+            }
+
+            renderArticlesView();
         } catch (err) {
             console.error('[CoffeeBrk] Article fetch failed:', err);
             // currentPage only advances on success, so retry/load-more
@@ -1278,6 +1942,29 @@
 
     // ─── Event Listeners ─────────────────────────────────────────────────
     function setupEventListeners() {
+        if (searchKbd) {
+            const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+            searchKbd.textContent = isMac ? '⌘ K' : 'Ctrl K';
+            searchKbd.addEventListener('click', () => {
+                searchInput?.focus();
+                searchInput?.select();
+            });
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                searchInput?.focus();
+                searchInput?.select();
+            } else if (e.key === 'Escape' && shortcutModal && !shortcutModal.hidden) {
+                closeShortcutModal();
+            }
+        });
+
+        viewAllBtn?.addEventListener('click', () => setSavedViewMode(false));
+        viewSavedBtn?.addEventListener('click', () => setSavedViewMode(true));
+        toggleSavedBtn?.addEventListener('click', () => setSavedViewMode(!savedOnlyMode));
+
         retryBtn?.addEventListener('click', () => fetchNews(1));
 
         loadMoreBtn?.addEventListener('click', () => {
@@ -1309,6 +1996,8 @@
                         authState = state;
                         if (state.status === 'logged-in') authError = null;
                         renderGreeting();
+                        if (state.status !== 'logged-in') forgetAccountBookmarks();
+                        else if (changes[Auth.KEYS.token]) syncAccountBookmarks();
                         if (state.status === 'waiting') pollForApproval();
                     }).catch(() => { });
                 }
