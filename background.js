@@ -9,7 +9,7 @@
  *  - Cache API responses in memory to reduce network traffic.
  *  - Schedule a periodic alarm (every 15 minutes) to pre-warm the cache.
  *
- * @version 2.2.1
+ * @version 2.3.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */
@@ -20,7 +20,8 @@ import './coffeebrk-auth.js';
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 /** Shared 2.0 config + normalizers (see coffeebrk-config.js). */
-const { SITE_BASE, API_BASE, paginated, normalizeArticle, normalizeSocial, normalizeCategory } = globalThis.CoffeeBrkConfig;
+const { SITE_BASE, API_BASE, paginated, normalizeArticle, normalizeSocial, normalizeCategory,
+        isTransientError, fetchJsonWithStaleCache } = globalThis.CoffeeBrkConfig;
 
 /** Pairing login + synced profile (see coffeebrk-auth.js). */
 const Auth = globalThis.CoffeeBrkAuth;
@@ -252,7 +253,13 @@ async function handleMessage(message, sender, sendResponse) {
                 sendResponse({ success: false, error: 'Unknown message type' });
         }
     } catch (error) {
-        console.error('[CoffeeBrk] Background handler error:', error);
+        // Transient server/network failures (502/503 during deploys) are
+        // expected noise, not extension errors — warn, don't error.
+        if (isTransientError(error)) {
+            console.warn('[CoffeeBrk] Background request failed transiently:', error.message);
+        } else {
+            console.error('[CoffeeBrk] Background handler error:', error);
+        }
         sendResponse({ success: false, error: error.message });
     }
 }
@@ -276,11 +283,9 @@ async function fetchArticles(page = 1, category = '') {
     let url = `${API_BASE}/articles?page=${page}&per_page=20`;
     if (category) url += `&category=${encodeURIComponent(category)}`;
 
-    const response = await fetch(url, { headers: { 'Accept': 'application/json' } });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const pageData = paginated(await response.json());
-    const data = { ...pageData, items: pageData.items.map(normalizeArticle) };
+    const { data: payload, stale } = await fetchJsonWithStaleCache(cacheKey, url);
+    const pageData = paginated(payload);
+    const data = { ...pageData, items: pageData.items.map(normalizeArticle), stale };
     await setCachedData(cacheKey, data);
     return data;
 }
@@ -297,10 +302,7 @@ async function fetchCategories() {
     const cached = await getCachedData(cacheKey);
     if (cached) return cached;
 
-    const response = await fetch(`${API_BASE}/categories`, { headers: { 'Accept': 'application/json' } });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const payload = await response.json();
+    const { data: payload } = await fetchJsonWithStaleCache(cacheKey, `${API_BASE}/categories`);
     const data = (Array.isArray(payload) ? payload : payload.data || []).map(normalizeCategory);
     await setCachedData(cacheKey, data);
     return data;
@@ -320,13 +322,10 @@ async function fetchSocialFeed(page = 1, perPage = 6) {
     const cached = await getCachedData(cacheKey, SOCIAL_CACHE_DURATION);
     if (cached) return cached;
 
-    const response = await fetch(`${API_BASE}/social?page=${page}&per_page=${perPage}`, {
-        headers: { 'Accept': 'application/json' }
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const pageData = paginated(await response.json());
-    const data = { ...pageData, items: pageData.items.map(normalizeSocial) };
+    const { data: payload, stale } = await fetchJsonWithStaleCache(
+        cacheKey, `${API_BASE}/social?page=${page}&per_page=${perPage}`);
+    const pageData = paginated(payload);
+    const data = { ...pageData, items: pageData.items.map(normalizeSocial), stale };
     await setCachedData(cacheKey, data);
     return data;
 }
@@ -398,6 +397,6 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         await Auth.auth().refreshIfLoggedIn();
     } catch (e) {
         // Pre-fetch failures are non-critical; the new tab will fetch on demand.
-        console.error('[CoffeeBrk] Periodic cache refresh failed:', e);
+        console.warn('[CoffeeBrk] Periodic cache refresh failed (will retry):', e.message);
     }
 });

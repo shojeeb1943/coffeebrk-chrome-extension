@@ -6,7 +6,7 @@
  * and hero contrast mode from the current local time, interpolating smoothly
  * across dawn, morning, midday, golden hour, dusk, and night.
  *
- * @version 2.2.1
+ * @version 2.3.0
  */
 
 'use strict';

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "CoffeeBrk",
   "short_name": "CoffeeBrk",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "Your personalized new tab with Google search, quick shortcuts, customizable widgets, and the latest tech news curated by AI. Stay productive and informed.",
   "author": "CoffeeBrk.ai",
   "homepage_url": "https://coffeebrk.ai",
@@ -36,7 +36,8 @@
   ],
   "host_permissions": [
     "https://coffeebrk.ai/*",
-    "http://localhost:8001/*"
+    "http://localhost:8001/*",
+    "https://www.tiktok.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: http://localhost:8001; connect-src 'self' https://coffeebrk.ai http://localhost:8001 https://www.tiktok.com; frame-src https://coffeebrk.ai http://localhost:8001 https://www.youtube.com;"

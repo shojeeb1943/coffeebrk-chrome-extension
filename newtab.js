@@ -11,7 +11,7 @@
  *  - Infinite scroll for continuous story discovery.
  *  - Real-time settings sync via chrome.storage.onChanged.
  *
- * @version 2.2.1
+ * @version 2.3.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */
@@ -21,7 +21,8 @@
 
     // ─── Config (shared, see coffeebrk-config.js) ────────────────────────
     const { ENVIRONMENT, SITE_BASE, API_BASE, safeHttpUrl, paginated,
-            normalizeArticle, normalizeStory, normalizeCategory } = globalThis.CoffeeBrkConfig;
+            normalizeArticle, normalizeStory, normalizeCategory,
+            isTransientError, fetchJson, fetchJsonWithStaleCache } = globalThis.CoffeeBrkConfig;
     const Auth = globalThis.CoffeeBrkAuth;
     const Sky = globalThis.CoffeeBrkSky;
 
@@ -833,22 +834,16 @@
     // ─── Stories / Reels Fetching ────────────────────────────────────────
     async function fetchStories() {
         try {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 8000);
-            const res = await fetch(`${API_BASE}/stories?per_page=20`, {
-                signal: controller.signal,
-                headers: { 'Accept': 'application/json' }
-            });
-            clearTimeout(timeout);
-            if (res.ok) {
-                const data = await res.json();
-                const items = paginated(data).items.map(normalizeStory);
-                if (items.length > 0) {
-                    storiesCache = items;
-                    return;
-                }
+            const { data } = await fetchJsonWithStaleCache(
+                'stories_20', `${API_BASE}/stories?per_page=20`, { timeoutMs: 8000 });
+            const items = paginated(data).items.map(normalizeStory);
+            if (items.length > 0) {
+                storiesCache = items;
+                return;
             }
-        } catch (e) { }
+        } catch (e) {
+            if (isTransientError(e)) console.warn('[CoffeeBrk] Stories fetch failed transiently:', e.message);
+        }
 
         // No stories available (fetch failed or returned none) — leave storiesCache
         // empty; callers already skip reel cards when it's empty.
@@ -880,17 +875,15 @@
     ];
 
     // TikTok's public oEmbed endpoint returns a real per-video thumbnail
-    // (CORS-open, no auth) — used when a story has no image of its own.
+    // (no auth; host_permissions covers CORS) — used when a story has
+    // no image of its own.
     async function getTikTokThumbnail(url) {
         try {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 5000);
-            const res = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`, {
-                signal: controller.signal
-            });
-            clearTimeout(timeout);
-            if (!res.ok) return null;
-            const data = await res.json();
+            // manifest host_permissions includes https://www.tiktok.com/*,
+            // so this fetch is exempt from CORS (oEmbed sends no ACAO).
+            const data = await fetchJson(
+                `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`,
+                { timeoutMs: 5000, retries: 0, headers: {} });
             return data.thumbnail_url || null;
         } catch (e) {
             return null;
@@ -1476,15 +1469,15 @@
     async function fetchCategories() {
         let categories = DEFAULT_CATEGORIES;
         try {
-            const res = await fetch(`${API_BASE}/categories`, { headers: { 'Accept': 'application/json' } });
-            if (res.ok) {
-                const json = await res.json();
-                const list = (Array.isArray(json) ? json : (json?.data || []))
-                    .map(normalizeCategory)
-                    .filter(c => c.slug && c.name);
-                if (list.length > 0) categories = list;
-            }
-        } catch (e) { }
+            const { data: json } = await fetchJsonWithStaleCache(
+                'categories', `${API_BASE}/categories`);
+            const list = (Array.isArray(json) ? json : (json?.data || []))
+                .map(normalizeCategory)
+                .filter(c => c.slug && c.name);
+            if (list.length > 0) categories = list;
+        } catch (e) {
+            if (isTransientError(e)) console.warn('[CoffeeBrk] Categories fetch failed transiently:', e.message);
+        }
         renderCategories(categories);
     }
 
@@ -1719,22 +1712,16 @@
             if (loadMoreText) loadMoreText.textContent = 'Loading Stories...';
         }
 
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 15000);
-
         try {
             const perPage = settings.articlesPerPage || 18;
             let url = `${API_BASE}/articles?page=${page}&per_page=${perPage}`;
             if (activeCategory) url += `&category=${encodeURIComponent(activeCategory)}`;
 
-            const res = await fetch(url, {
-                signal: controller.signal,
-                headers: { 'Accept': 'application/json' }
-            });
-
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-            const data = paginated(await res.json());
+            // Retries transient 502/503s; serves last good page (stale)
+            // from storage when the server is unreachable.
+            const { data: payload } = await fetchJsonWithStaleCache(
+                `articles_${page}_${activeCategory}_${perPage}`, url, { timeoutMs: 10000 });
+            const data = paginated(payload);
             totalPages = data.total_pages || 1;
             currentPage = page;
             hasMoreArticles = currentPage < totalPages;
@@ -1753,7 +1740,11 @@
 
             renderArticlesView();
         } catch (err) {
-            console.error('[CoffeeBrk] Article fetch failed:', err);
+            if (isTransientError(err)) {
+                console.warn('[CoffeeBrk] Article fetch failed transiently:', err.message);
+            } else {
+                console.error('[CoffeeBrk] Article fetch failed:', err);
+            }
             // currentPage only advances on success, so retry/load-more
             // re-requests the same page instead of skipping it.
             if (!append) {
@@ -1771,7 +1762,6 @@
             }
             // On a failed "load more", just leave the existing grid as-is so the user can retry.
         } finally {
-            clearTimeout(timeout);
             isLoading = false;
             loader.style.display = 'none';
             if (loadMoreBtn) {
@@ -1852,12 +1842,11 @@
         // link instead of a broken player when there is no embed.
         let embedUrl = null;
         try {
-            const res = await fetch(embedApiUrl, { headers: { 'Accept': 'application/json' } });
-            if (res.ok) {
-                const data = await res.json();
-                embedUrl = safeHttpUrl(data?.embed_url);
-            }
-        } catch (e) { }
+            const data = await fetchJson(embedApiUrl, { timeoutMs: 8000 });
+            embedUrl = safeHttpUrl(data?.embed_url);
+        } catch (e) {
+            if (isTransientError(e)) console.warn('[CoffeeBrk] Video embed check failed transiently:', e.message);
+        }
 
         if (!videoModal.classList.contains('active')) return; // closed while checking
 

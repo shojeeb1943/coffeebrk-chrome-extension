@@ -4,11 +4,27 @@ A Manifest V3 Chrome extension that replaces your new tab page with a
 CoffeeBrk dashboard: Google search, quick shortcuts, the latest articles and
 video stories, and curated X posts in the sidebar.
 
-Version 2.2.1 talks to the **Coffeebrk 2.0** app (Laravel) instead of the old
+Version 2.3.0 talks to the **Coffeebrk 2.0** app (Laravel) instead of the old
 WordPress site. Content comes from the public, no-auth 2.0 API. Your account
 data (name, avatar, streak, points, notifications, bookmarks) syncs after
 you log in — see [Login & synced data](#login--synced-data). There is no
 hardcoded or fake identity: logged out, the new tab prompts you to log in.
+
+## Changelog
+
+### 2.3.0 (2026-12-20)
+- Living time-of-day sky, new-tab redesign, two-way account bookmark sync
+  (previously shipped unversioned as 2.2.1).
+- Resilient API fetching: 10s timeout, retries with backoff on transient
+  429/502/503/504 and network errors, and a persistent last-good cache
+  (`chrome.storage.local`) so a server deploy/outage renders the previous
+  feed instead of an error. Transient failures log as warnings, not
+  extension errors.
+- TikTok story thumbnails: added `https://www.tiktok.com/*` to
+  `host_permissions` so the oEmbed thumbnail fetch is exempt from CORS
+  (TikTok sends no `Access-Control-Allow-Origin`). Store justification:
+  "Fetch public TikTok oEmbed thumbnails for video story cards that have
+  no image of their own." No other TikTok data is read.
 
 ## Which server does it talk to?
 
@@ -23,7 +39,7 @@ const ENVIRONMENT = 'production';   // 'production' (default) | 'local'
 | `production` (default) | `https://coffeebrk.ai` (live site) |
 | `local` | `http://localhost:8001` (dev server on this machine) |
 
-Version 2.2.1 defaults to the live site, **https://coffeebrk.ai** (the apex
+Version 2.3.0 defaults to the live site, **https://coffeebrk.ai** (the apex
 domain — there is no `app.` subdomain). For local development, change
 `ENVIRONMENT` to `'local'`, then reload the extension at
 `chrome://extensions`. Nothing else to edit — every page (new tab, popup,

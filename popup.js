@@ -14,7 +14,7 @@
  *  - Articles-read-today counter (sourced from localStorage, stays on-device)
  *  - Refresh feed button (clears background cache and reloads open new-tab pages)
  *
- * @version 2.2.1
+ * @version 2.3.0
  * @author  CoffeeBrk.ai <hello@coffeebrk.ai>
  * @license Proprietary — © 2024 CoffeeBrk.ai. All rights reserved.
  */

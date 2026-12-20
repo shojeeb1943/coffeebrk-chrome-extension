@@ -27,7 +27,7 @@
  * It therefore uses no import/export syntax and publishes everything on
  * globalThis.CoffeeBrkAuth. No DOM access — service-worker safe.
  *
- * @version 2.2.1
+ * @version 2.3.0
  * @license Proprietary — © CoffeeBrk.ai. All rights reserved.
  */
 
